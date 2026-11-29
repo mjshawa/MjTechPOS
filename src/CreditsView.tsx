@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { HandCoins, Plus, Search, ChevronDown, ChevronRight, Ban, AlertCircle, Check, ShieldCheck } from 'lucide-react';
-import { CreditCustomer, CreditPolicy, CustLedger, payLabel, r2 } from './credits';
+import { CreditCustomer, CreditPolicy, CustLedger, payLabel, r2, creditByShift } from './credits';
 
 /**
  * Credits: customers who take goods now and pay later.
@@ -16,6 +16,7 @@ type Props = {
   onSaveCustomer: (c: CreditCustomer) => void; onSavePolicy: (p: CreditPolicy) => void;
   onReceive: (p: { customer: CreditCustomer; amount: number; method: string; note: string }) => string;
   onVoid: (payment: any) => void;
+  creditSales?: any[]; shiftDrawers?: any[]; typeOf?: (productId: string) => string; // owner: credit by staff shift
   money: (n: any) => string; fmtDateTime: (ts: number) => string; currency: string; newId: () => string;
 };
 
@@ -37,6 +38,11 @@ export default function CreditsView(p: Props) {
   const [limitEdit, setLimitEdit] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState('');
   const [onlyOwing, setOnlyOwing] = useState(false);
+  const [openShift, setOpenShift] = useState<string | null>(null);
+  const [openShiftCust, setOpenShiftCust] = useState<string | null>(null);
+  const [showAllShifts, setShowAllShifts] = useState(false);
+  const shifts = useMemo(() => (isOwner ? creditByShift(p.creditSales || [], p.shiftDrawers || []) : []), [isOwner, p.creditSales, p.shiftDrawers]);
+  const shiftsGrand = useMemo(() => ({ total: r2(shifts.reduce((a, x) => a + x.total, 0)), customers: new Set(shifts.flatMap(x => x.customers.map(c => c.key))).size }), [shifts]);
 
   const canAdd = isOwner || policy.staffMayAdd;
   const rows = useMemo(() => {
@@ -134,6 +140,62 @@ export default function CreditsView(p: Props) {
                 <label className="text-xs font-bold text-slate-400">Default limit for customers added by staff ({currency})</label>
                 <input className={input + ' font-mono'} inputMode="decimal" defaultValue={policy.defaultLimit === null ? '' : String(policy.defaultLimit)} placeholder="Empty = no limit"
                   onBlur={e => { const l = parseLimit(e.target.value); if (l === undefined) { setMsg('The default limit must be a number.'); return; } if (l !== policy.defaultLimit) p.onSavePolicy({ ...policy, defaultLimit: l }); }} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {isOwner && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-100">Credit given by staff shift</h3>
+              <span className="text-xs text-slate-400">All shifts: <b className="text-slate-100 font-mono">{money(shiftsGrand.total)}</b> · {shiftsGrand.customers} customer{shiftsGrand.customers === 1 ? '' : 's'}</span>
+            </div>
+            {shifts.length === 0 ? <p className="text-xs text-slate-500">No credit has been given yet.</p> : (
+              <div className="space-y-2">
+                {(showAllShifts ? shifts : shifts.slice(0, 15)).map(sh => {
+                  const isOpen = openShift === sh.key;
+                  return (
+                    <div key={sh.key} className="bg-slate-950 border border-slate-800 rounded-xl">
+                      <button onClick={() => setOpenShift(isOpen ? null : sh.key)} className="w-full flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-left">
+                        <span className="flex items-center gap-2 text-sm text-slate-100 font-bold">
+                          {isOpen ? <ChevronDown className="h-4 w-4 text-slate-500" /> : <ChevronRight className="h-4 w-4 text-slate-500" />}
+                          {sh.staffName}
+                          <span className="text-xs font-normal text-slate-500">{sh.outside ? new Date(sh.from).toLocaleDateString() + ' (no drawer)' : `${fmtDateTime(sh.from)} → ${sh.to ? fmtDateTime(sh.to) : 'still open'}`}</span>
+                        </span>
+                        <span className="text-xs text-slate-400">{sh.customers.length} customer{sh.customers.length === 1 ? '' : 's'} · {sh.count} sale{sh.count === 1 ? '' : 's'} · <b className="text-amber-400 font-mono text-sm">{money(sh.total)}</b></span>
+                      </button>
+                      {isOpen && (
+                        <div className="px-4 pb-3 space-y-2 text-xs">
+                          {sh.customers.map(c => {
+                            const ck = `${sh.key}|${c.key}`;
+                            const co = openShiftCust === ck;
+                            return (
+                              <div key={ck} className="bg-slate-900/60 rounded-lg">
+                                <button onClick={() => setOpenShiftCust(co ? null : ck)} className="w-full flex flex-wrap justify-between gap-2 px-3 py-2 text-left">
+                                  <span className="text-slate-200 font-semibold">{c.name}{c.phone ? <span className="text-slate-500 font-normal"> · {c.phone}</span> : null}</span>
+                                  <span className="text-slate-400">{c.sales.length} sale{c.sales.length === 1 ? '' : 's'} · <b className="text-slate-100 font-mono">{money(c.total)}</b></span>
+                                </button>
+                                {co && (
+                                  <div className="px-3 pb-2 space-y-1.5">
+                                    {c.sales.map((s: any) => (
+                                      <div key={s.id} className="border-t border-slate-800 pt-1.5 text-slate-400">
+                                        <div className="flex flex-wrap justify-between gap-2"><span>#{s.txId} · {fmtDateTime(s.ts)}{s.credit?.dueDate ? ` · due ${s.credit.dueDate}` : ''}{s.credit?.note ? ` · ${s.credit.note}` : ''}</span><span className="font-mono text-slate-200">{money(s.total)}</span></div>
+                                        <div className="text-slate-500">{(s.items || []).map((i: any) => `${p.typeOf ? p.typeOf(i.productId) + ': ' : ''}${i.qty} × ${[i.name, i.variant].filter(Boolean).join(' ')}${i.pack && i.pack !== 'single' ? ' (' + (i.packUnit || i.pack) + ')' : ''} = ${money((i.price || 0) * (i.qty || 0))}`).join('  ·  ')}</div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                          <div className="flex justify-between px-3 pt-1 text-slate-300 font-bold"><span>Total credit in this shift</span><span className="font-mono text-amber-400">{money(sh.total)}</span></div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {shifts.length > 15 && <button onClick={() => setShowAllShifts(v => !v)} className="text-xs text-amber-400 underline">{showAllShifts ? 'Show fewer' : `Show all ${shifts.length} shifts`}</button>}
               </div>
             )}
           </div>

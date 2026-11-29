@@ -70,7 +70,7 @@ import StockHistoryModal from './StockHistoryModal';
 import ShiftRecordModal from './ShiftRecordModal';
 import MySalesView from './MySalesView';
 import CreditsView from './CreditsView';
-import { buildLedger, balanceOf, checkGive, creditGiven, DEFAULT_POLICY, CreditCustomer } from './credits';
+import { buildLedger, balanceOf, checkGive, creditGiven, isCreditSale, DEFAULT_POLICY, CreditCustomer } from './credits';
 import MoneySimple, { ShiftMoneyCard } from './MoneySimple';
 import ReprintView from './ReprintView';
 import ExpensesView, { PAID_FROM } from './ExpensesView';
@@ -136,28 +136,9 @@ const cardGrid = (min: number, gap = 16): React.CSSProperties => ({
   gap,
 });
 
-// --- STARTER ITEMS (sample items and PLACEHOLDER prices: the owner must change them in the Stock Tracking tab) ---
-const INITIAL_PRODUCTS = [
-  // BAR: sold one bottle at a time. Each size is its own card (Black Label Small / Big, Mosi Small / Big).
-  { id: 'b1', sku: 'BEER-001', name: 'Black Label Small', category: 'Bar', subcategory: 'Beer', price: 35.00, cost: 24.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b7', sku: 'BEER-007', name: 'Black Label Big', category: 'Bar', subcategory: 'Beer', price: 50.00, cost: 36.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b2', sku: 'BEER-002', name: 'Castle', category: 'Bar', subcategory: 'Beer', price: 35.00, cost: 24.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b3', sku: 'BEER-003', name: 'Castle Lite', category: 'Bar', subcategory: 'Beer', price: 38.00, cost: 26.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b4', sku: 'BEER-004', name: 'Mosi Small', category: 'Bar', subcategory: 'Beer', price: 30.00, cost: 20.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b5', sku: 'BEER-005', name: 'Mosi Big', category: 'Bar', subcategory: 'Beer', price: 45.00, cost: 32.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-  { id: 'b6', sku: 'BEER-006', name: 'Heineken', category: 'Bar', subcategory: 'Beer', price: 45.00, cost: 32.00, startingStock: 48, unitsSold: 0, stock: 48, minThreshold: 12, unit: 'bottles', image: '🍺' },
-
-  // WHOLESALE (internal category id stays 'Retail'). ONE card per product, stock counted in BOTTLES.
-  // boxQty / boxPrice / boxCost let the till sell it per bottle OR per box; a box takes boxQty bottles out of stock.
-  // Spirits are added the same way (Stock Tracking > Add New Item, fill in the "Sold by the box too" part).
-  { id: 'r1', sku: 'WHOL-001', name: 'Black Label Small', category: 'Retail', subcategory: 'Beer', price: 32.00, cost: 24.00, boxQty: 24, boxPrice: 696.00, boxCost: 552.00, startingStock: 240, unitsSold: 0, stock: 240, minThreshold: 48, unit: 'bottles', image: '🍺' },
-  { id: 'r13', sku: 'WHOL-013', name: 'Black Label Big', category: 'Retail', subcategory: 'Beer', price: 42.00, cost: 32.00, boxQty: 12, boxPrice: 468.00, boxCost: 372.00, startingStock: 120, unitsSold: 0, stock: 120, minThreshold: 24, unit: 'bottles', image: '🍺' },
-  { id: 'r2', sku: 'WHOL-002', name: 'Castle', category: 'Retail', subcategory: 'Beer', price: 32.00, cost: 24.00, boxQty: 24, boxPrice: 696.00, boxCost: 552.00, startingStock: 240, unitsSold: 0, stock: 240, minThreshold: 48, unit: 'bottles', image: '🍺' },
-  { id: 'r3', sku: 'WHOL-003', name: 'Castle Lite', category: 'Retail', subcategory: 'Beer', price: 35.00, cost: 26.00, boxQty: 24, boxPrice: 768.00, boxCost: 600.00, startingStock: 240, unitsSold: 0, stock: 240, minThreshold: 48, unit: 'bottles', image: '🍺' },
-  { id: 'r4', sku: 'WHOL-004', name: 'Mosi Small', category: 'Retail', subcategory: 'Beer', price: 27.00, cost: 20.00, boxQty: 24, boxPrice: 576.00, boxCost: 456.00, startingStock: 240, unitsSold: 0, stock: 240, minThreshold: 48, unit: 'bottles', image: '🍺' },
-  { id: 'r5', sku: 'WHOL-005', name: 'Mosi Big', category: 'Retail', subcategory: 'Beer', price: 42.00, cost: 32.00, boxQty: 12, boxPrice: 468.00, boxCost: 372.00, startingStock: 120, unitsSold: 0, stock: 120, minThreshold: 24, unit: 'bottles', image: '🍺' },
-  { id: 'r6', sku: 'WHOL-006', name: 'Heineken', category: 'Retail', subcategory: 'Beer', price: 42.00, cost: 32.00, boxQty: 24, boxPrice: 936.00, boxCost: 744.00, startingStock: 240, unitsSold: 0, stock: 240, minThreshold: 48, unit: 'bottles', image: '🍺' },
-];
+// --- No starter items: the owner adds stock in the Stock Tracking tab (Add New Item). ---
+// Boxes: fill in the "Sold by the box too" part (boxQty / boxPrice / boxCost) so the till can sell per bottle OR per box.
+const INITIAL_PRODUCTS: any[] = [];
 
 const SEED_ORDER = INITIAL_PRODUCTS.map(p => p.id);
 
@@ -739,16 +720,9 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     let next: any[] = [...products];
     const counts: Record<string, number> = {};
     const find = (id: string) => next.find(p => p.id === id);
-    const insertAfter = (afterId: string, item: any) => {
-      const i = next.findIndex(p => p.id === afterId);
-      next = i >= 0 ? [...next.slice(0, i + 1), item, ...next.slice(i + 1)] : [...next, item];
-      counts[item.id] = item.stock;
-    };
-    const seed = (id: string) => INITIAL_PRODUCTS.find(p => p.id === id);
     if (WS === 'Bar') {
       const b1 = find('b1');
       if (b1 && b1.name === 'Black Label') next = next.map(p => (p.id === 'b1' ? { ...p, name: 'Black Label Small' } : p));
-      if (!find('b7') && seed('b7') && !next.some(p => p.sku === 'BEER-007')) insertAfter('b1', { ...seed('b7') });
     } else {
       const pairs = [['r1', 'r7'], ['r2', 'r8'], ['r3', 'r9'], ['r4', 'r10'], ['r5', 'r11'], ['r6', 'r12']];
       for (const [sid, bid] of pairs) {
@@ -772,7 +746,6 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
         }
         next = next.map(p => (p.id === sid ? merged : p));
       }
-      if (!find('r13') && seed('r13') && !next.some(p => p.sku === 'WHOL-013')) insertAfter('r1', { ...seed('r13') });
     }
     if (next.some((p, i) => p !== products[i]) || next.length !== products.length) {
       setProducts(next);
@@ -2427,6 +2400,9 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
             isOwner={isOwner} user={user} customers={creditCustomers} policy={creditPolicy as any} ledger={creditLedger} payments={liveCreditPayments}
             given={shiftCreditGiven} collected={myShiftCollected} canTakeCash={isOwner || !!myOpenDrawer}
             onSaveCustomer={handleSaveCreditCustomer} onSavePolicy={handleSaveCreditPolicy} onReceive={handleReceiveCredit} onVoid={handleVoidCreditPayment}
+            creditSales={isOwner ? salesHistory.filter(isCreditSale) : undefined}
+            shiftDrawers={isOwner ? [...drawers, ...Object.values(openDrawers || {}).map((d: any) => ({ ...d, id: `open:${d.staffId}`, closedAt: null }))] : undefined}
+            typeOf={(id: string) => products.find((x: any) => x.id === id)?.subcategory || 'Other'}
             money={money} fmtDateTime={fmtDateTime} currency={CURRENCY} newId={newId}
           />
         )}

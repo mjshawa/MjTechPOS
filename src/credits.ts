@@ -96,3 +96,39 @@ export function creditGiven(sales: any[], match: (s: any) => boolean) {
   const mine = sales.filter(s => isCreditSale(s) && match(s));
   return { count: mine.length, total: r2(mine.reduce((a, s) => a + (s.total || 0), 0)) };
 }
+
+// ---------- OWNER VIEW: credit given, grouped by staff shift (staff drawer) and by customer ----------
+export type ShiftCustomer = { key: string; name: string; phone: string; total: number; sales: any[] };
+export type CreditShift = {
+  key: string; staffName: string; from: number; to: number | null; open: boolean; outside: boolean;
+  total: number; count: number; customers: ShiftCustomer[];
+};
+
+/**
+ * Groups every credit sale by the staff member's shift (their drawer: open or closed) and then by customer.
+ * A credit sale made outside any drawer is grouped by staff and day instead, so nothing is ever left out.
+ */
+export function creditByShift(sales: any[], drawers: any[]): CreditShift[] {
+  const same = (s: any, d: any) => (s.cashierId && d.staffId ? s.cashierId === d.staffId : (s.cashier || '') === (d.staffName || ''));
+  const out = new Map<string, CreditShift>();
+  sales.filter(isCreditSale).forEach(s => {
+    const d = drawers.find(x => same(s, x) && (!s.deviceId || !x.deviceId || s.deviceId === x.deviceId) && s.ts >= x.openedAt && s.ts <= (x.closedAt ?? Infinity));
+    let key: string, shift: CreditShift;
+    if (d) { key = `d:${d.id || d.staffId}:${d.openedAt}`; shift = out.get(key) || { key, staffName: d.staffName || s.cashier || 'Unknown', from: d.openedAt, to: d.closedAt ?? null, open: d.closedAt == null, outside: false, total: 0, count: 0, customers: [] }; }
+    else {
+      const day = new Date(s.ts); const dk = `${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}`;
+      key = `o:${s.cashierId || s.cashier}:${dk}`;
+      const from = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+      shift = out.get(key) || { key, staffName: s.cashier || 'Unknown', from, to: from + 86399999, open: false, outside: true, total: 0, count: 0, customers: [] };
+    }
+    const ck = s.credit.customerId;
+    let c = shift.customers.find(x => x.key === ck);
+    if (!c) { c = { key: ck, name: s.credit.customerName || s.customer || 'Unknown', phone: s.credit.phone || '', total: 0, sales: [] }; shift.customers.push(c); }
+    c.sales.push(s); c.total = r2(c.total + (s.total || 0));
+    shift.total = r2(shift.total + (s.total || 0)); shift.count += 1;
+    out.set(key, shift);
+  });
+  const list = [...out.values()];
+  list.forEach(sh => { sh.customers.sort((a, b) => b.total - a.total); sh.customers.forEach(c => c.sales.sort((a, b) => a.ts - b.ts)); });
+  return list.sort((a, b) => b.from - a.from);
+}
