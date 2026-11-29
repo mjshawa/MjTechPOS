@@ -1,78 +1,66 @@
-UPDATE: Customer credit (sell now, pay later) + automatic stock count   (for bar-pos-app (111))
-=======================================================================================
+UPDATE: Credit is held back from profit until paid + staff credit cards + customer credit totals
+===========================================================================================
 This folder holds ONLY the files that changed. Copy them over your bar-pos-app folder (same paths).
-It does NOT contain .env, node_modules, .git, or any customer data. It already includes the earlier
-"automatic stock count on staff shift close" change, so you do NOT need the previous update zip as well.
+No SQL / Supabase change. No new table. No stored data is changed. Safe to deploy while in production.
 
-WHAT IS NEW
-  1. Automatic stock count on staff shift close (no typing a count for every item).
-  2. CREDIT at the till: a 4th payment button (Cash / Mobile / Card / Credit).
-       - Staff pick an APPROVED credit customer, optional "pay by" date and note.
-       - Staff cannot go over the customer's limit or sell to a blocked customer. The owner can override.
-       - It is a normal sale (stock goes down, it counts in sales) but NO money comes in, so it never
-         touches the cash drawer and never causes a "short" drawer.
-  3. New "Credits" tab (owner and staff):
-       - Owner: add customers, set each limit (empty = no limit), block / allow, set the credit rules
-         (may staff add new customers? default limit for those), cancel a wrong payment.
-       - Staff: see who owes what, add a customer only if the owner allows it, and RECEIVE PAYMENT
-         (full or part). Cash received goes into that staff member's drawer for that shift;
-         mobile money / card are recorded separately. Payments are matched to the oldest unpaid sale first.
-       - Shows total owed, overdue, credit given this shift, collected this shift.
-  4. Owner > Staff Drawers now shows, for every staff member and every shift (drawer):
-       Cash | Mobile money | Card | Credit given (number + total) | Collected from credit customers
-     plus totals at the top: Credits given, Credit collected, Owed to you now.
-     Drawers closed before this update show "Payment split not recorded" for the split.
-  5. Shift records / End of Day / Excel export / receipts / refunds understand credit:
-       - Shift record: On credit line, collected from credit customers, credit given per cashier,
-         credit payments table.
-       - Refunding a credit sale takes the amount off what the customer owes (no money paid out).
-       - Excel gets two new sheets: "Credit Sales" and "Credit Payments".
+FILES TO REPLACE (8)
+  src/App.tsx
+  src/credits.ts
+  src/CreditsView.tsx
+  src/CalendarView.tsx
+  src/MoneySimple.tsx
+  src/ShiftRecordModal.tsx
+  src/printReport.ts
+  src/exportExcel.ts
 
-FILES (replace or add, same paths)
-  src/App.tsx                 replaced
-  src/drawers.ts              replaced
-  src/DrawersView.tsx         replaced
-  src/MoneySimple.tsx         replaced
-  src/ShiftRecordModal.tsx    replaced
-  src/SalesView.tsx           replaced
-  src/MySalesView.tsx         replaced
-  src/ReprintView.tsx         replaced
-  src/printReport.ts          replaced
-  src/exportExcel.ts          replaced
-  src/sync/useSupabaseSync.ts replaced
-  src/credits.ts              NEW
-  src/CreditsView.tsx         NEW
-  supabase/migrations/8_credit.sql   NEW
-  supabase/schema.sql         replaced (only adds the credit_payments table; for new installs)
+WHAT CHANGED
+1) PROFIT NOW FOLLOWS THE MONEY (credit is held back until the customer pays)
+     Money in = ordinary sales - ordinary refunds + credit payments actually received
+     Cost of goods still counts on the day of the sale (the drinks are gone).
+     - Credit sale: comes OUT of profit (its whole amount is held back).
+     - Customer pays (full or part): the amount goes back IN, on the day it is received.
+     - Cancelled payment: comes back out again.
+     - Refund on a credit sale: only lowers what the customer owes (no cash moved); restocked items still return their cost.
+   Example: K100 credit sale, drinks cost K60.  Day of sale: profit -K60.  Customer pays K40: +K40 that day.  Pays last K60: +K60 that day.  Final: +K40.
+   Applied to:
+     - Sales & Profit page (cards, "By day" table, graph, Profit KPI). New cards: Sales made / Credit not paid yet / Credit collected / Money in.
+     - Shift records and the simple "step by step" money view (Step 3).
+     - Calendar ("Net after expenses" + two new cards).
+     - Printed End of Day report.
+     - Excel: Daily Sales (2 new columns, Profit formula updated) and Summary (2 new lines, Profit formula updated).
+   NOTE: profit is worked out live, so PAST days/shifts that had unpaid credit now show lower profit until it is paid.
+   NOTE: In Excel, the per-sale "Sales" sheet and the "Staff" sheet profit columns are still per sale (before this rule).
+         Daily Sales and Summary follow the rule.
+
+2) CREDITS TAB: STAFF CARDS
+     One card per staff member: credit given, still owed, number of customers, overdue.
+     Tap a card -> the people they credited appear below (took / paid / owes). Tap a person -> every sale with items, dates, status.
+     Owner sees every staff card. Staff see only their own card (already open).
+     "Still owed" on a card counts only the unpaid part of THAT staff member's sales.
+     The old shift-by-shift list is kept below (owner).
+
+3) CREDITS TAB: TOTAL EACH CUSTOMER TOOK
+     Each customer row now shows: Took K in total, paid back K (and refunded K if any).
+     Opening a customer shows 4 boxes (Total taken, Refunded, Paid back, Still owes) and "All credit taken":
+     every credit sale including the paid ones (Paid / Part paid / Unpaid / Overdue) with the items.
+     New top card: Total credit given (all time) + how much has been paid back.
 
 STEP 0  Safety
   cd bar-pos-app
-  git add -A && git commit -m "backup before credit"
+  git add -A && git commit -m "backup before credit-profit update"
 
-STEP 1  Copy everything in this folder into bar-pos-app (say Yes to replace).
+STEP 1  Copy the 8 files in src/ over your bar-pos-app/src (say Yes to replace).
 
-STEP 2  Supabase: add the new table (do this BEFORE going live)
-  Supabase > SQL Editor > paste the whole of supabase/migrations/8_credit.sql > Run.
-  It only ADDS one table (credit_payments). It never changes or deletes existing data.
-  Credit customers and their limits sync through your existing "settings" table, so nothing else is needed.
-  (Until the table exists, credit payments stay safely queued on the device and sync later.)
-
-STEP 3  Test, then deploy
+STEP 2  Test, then deploy
   npm run build            (must finish with no errors)
   npm run preview
-    - Owner: Credits > Add credit customer (limit e.g. 100)
-    - Staff: open My Drawer, sell something on Credit to that customer, try going over the limit (it must stop)
-    - Staff: Credits > open the customer > Receive payment (cash) > the drawer should expect that cash
-    - Owner: Staff Drawers > the staff member > see Cash / Mobile / Credit given
-  git add -A && git commit -m "customer credit + auto stock count" && git push   (or your usual wrangler deploy)
+    - Make a credit sale of K100 -> Sales & Profit: "Credit not paid yet" +K100, Money in does not include it.
+    - Credits > customer > Receive payment K40 -> "Credit collected" +K40 and Money in goes up K40.
+    - Credits tab: staff cards appear; tap one -> customers below; tap a customer -> items.
+  git add -A && git commit -m "credit held back from profit + staff credit cards" && git push   (or your usual wrangler deploy)
 
-STEP 4  On the shop devices
+STEP 3  On the shop devices
   Tap Update on the "New version ready" banner when no sale is in progress.
   Do NOT clear browser data and do NOT uninstall the app.
-
-NOTES
-  - Credit customers are kept per workspace (Bar and Wholesale each have their own list and balances).
-  - Credit never counts as cash. "Total money in" on Staff Drawers = cash + mobile + card actually received.
-    Profit still counts a credit sale when it is made (it is a real sale); the customer simply still owes it.
 
 IF SOMETHING GOES WRONG: git revert HEAD. Data is unaffected either way.

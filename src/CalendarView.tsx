@@ -11,12 +11,12 @@ const dayKey = (ts: number) => { const d = new Date(ts); return `${d.getFullYear
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-const blank = () => ({ total: 0, count: 0, cash: 0, mobile: 0, card: 0, barSales: 0, retailSales: 0, shrinkageValue: 0, shrinkageUnits: 0, expenses: 0, tillExpenses: 0, cashVariance: 0, cashCounted: 0, refundTotal: 0, shifts: [] as any[] });
+const blank = () => ({ total: 0, count: 0, cash: 0, mobile: 0, card: 0, barSales: 0, retailSales: 0, shrinkageValue: 0, shrinkageUnits: 0, expenses: 0, tillExpenses: 0, cashVariance: 0, cashCounted: 0, refundTotal: 0, creditHeld: 0, creditCollected: 0, shifts: [] as any[] });
 const addTo = (a: any, s: any) => {
   a.total += s.total || 0; a.count += s.count || 0; a.cash += s.cash || 0; a.mobile += s.mobile || 0; a.card += s.card || 0;
   a.barSales += s.barSales || 0; a.retailSales += s.retailSales || 0;
   a.refundTotal += s.refundTotal || 0; a.cashVariance += s.cashVariance || 0; a.cashCounted += s.cashVariance != null ? 1 : 0;
-  a.expenses += s.expenses || 0; a.tillExpenses += s.tillExpenses || 0;
+  a.expenses += s.expenses || 0; a.tillExpenses += s.tillExpenses || 0; a.creditHeld += s.creditHeld || 0; a.creditCollected += s.creditCollected || 0;
   a.shrinkageValue += s.shrinkageValue || 0; a.shrinkageUnits += s.shrinkageUnits || 0; a.shifts.push(s);
 };
 const compact = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : n.toFixed(0));
@@ -167,7 +167,9 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
               <div style={grid}>
                 {kpi('Expenses', <>-{money(result.expenses)}</>, 'text-rose-400')}
                 {result.refundTotal > 0 ? kpi('Refunds (already deducted)', <>-{money(result.refundTotal)}</>, 'text-rose-400') : null}
-                {kpi('Net after expenses', money(result.total - result.expenses), result.total - result.expenses < 0 ? 'text-rose-400' : 'text-amber-400')}
+                {result.creditHeld !== 0 ? kpi('Credit not paid yet (held back)', <>-{money(result.creditHeld)}</>, 'text-sky-300') : null}
+                {result.creditCollected > 0 ? kpi('Credit collected (added back)', <>+{money(result.creditCollected)}</>, 'text-emerald-400') : null}
+                {kpi('Net after expenses', money(result.total - result.creditHeld + result.creditCollected - result.expenses), result.total - result.creditHeld + result.creditCollected - result.expenses < 0 ? 'text-rose-400' : 'text-amber-400')}
                 {kpi('Cash to hand over', money(result.cash - result.tillExpenses))}
                 {result.cashCounted > 0 ? kpi('Cash over / short', result.cashVariance === 0 ? 'Balanced' : (result.cashVariance < 0 ? '-' : '+') + money(Math.abs(result.cashVariance)).trim(), result.cashVariance < 0 ? 'text-rose-400' : result.cashVariance > 0 ? 'text-amber-400' : 'text-emerald-400') : null}
               </div>

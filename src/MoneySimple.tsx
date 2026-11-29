@@ -145,12 +145,15 @@ export default function MoneySimple({ r, money, heading }: Props) {
 
       <Step n={3} title={loss ? 'Profit: you lost money' : 'Profit: what you really earned'}>
         <Line label="Total sales" value={money(r.netSales)} tone="text-emerald-400" />
+        {!!r.creditHeld && <Line label="Credit not paid yet" hint="Sold on credit: it only counts as money in when the customer pays" value={money(r.creditHeld)} tone="text-sky-300" sign="-" />}
+        {!!r.creditCollectedIn && <Line label="Collected from credit customers" hint="Debts paid back during this shift" value={money(r.creditCollectedIn)} tone="text-emerald-400" sign="+" />}
+        {(!!r.creditHeld || !!r.creditCollectedIn) && <Line label="Money in" value={money(r.moneyIn ?? r.netSales)} tone="text-emerald-400" bold />}
         <Line label="Cost of the drinks sold" hint="What you paid to buy the drinks that were sold" value={money(r.cogs)} tone="text-rose-400" sign="-" />
         <Line label="Total spent" hint="From step 2" value={money(r.expenseTotal)} tone="text-rose-400" sign="-" />
         <Line label="Lost stock" hint="Drinks that broke, spilled or went missing" value={money(r.shrinkValue)} tone="text-rose-400" sign="-" />
         <Line label={loss ? 'LOSS' : 'PROFIT'} value={money(r.netProfit)} tone={loss ? 'text-rose-400' : 'text-emerald-400'} bold />
         <p className="text-[12px] text-slate-500 pt-2">Profit is lower than sales because you must also pay for the drinks you sold.</p>
-        {r.netSales > 0 && !loss && <p className="text-[12px] text-slate-500 pt-1">For every {money(100)} you sold, you kept about {money(Math.round((r.netProfit / r.netSales) * 100))}.</p>}
+        {(r.moneyIn ?? r.netSales) > 0 && !loss && <p className="text-[12px] text-slate-500 pt-1">For every {money(100)} that came in, you kept about {money(Math.round((r.netProfit / (r.moneyIn ?? r.netSales)) * 100))}.</p>}
       </Step>
 
       <Step n={4} title="Cash in the drawer: is it correct?">

@@ -28,6 +28,7 @@ export interface EodReportData {
   money: (n: any) => string;
   sales: { total: number; count: number; cash: number; mobile: number; card: number; refunds?: number };
   expenses: { rows: { category: string; payee: string; note: string; paidFrom: string; amount: number; late?: boolean }[]; total: number; till: number };
+  credit?: { held: number; collected: number };   // credit not paid yet (held back) and credit money received this shift (added back)
   net: number;
   cash: { float: number; sales: number; tillExpenses: number; expected: number; counted: number | null; variance: number | null };
   stock: { name: string; sku: string; start: number; sold: number; expected: number; actual: number }[];
@@ -53,7 +54,7 @@ export function buildEodReportHtml(d: EodReportData) {
   <p class="meta">${esc(d.workspace)} · Shift opened ${esc(d.opened)} · Printed ${esc(d.printed)} · Prepared by ${esc(d.cashier)}</p>
 
   <h2>Sales</h2><table>
-    ${row('Number of sales', String(d.sales.count))}${row('Cash', m(d.sales.cash))}${row('Mobile money', m(d.sales.mobile))}${row('Card', m(d.sales.card))}${d.sales.refunds ? row('Refunds already taken off', m(d.sales.refunds)) : ''}${row('Total sales', m(d.sales.total), true)}
+    ${row('Number of sales', String(d.sales.count))}${row('Cash', m(d.sales.cash))}${row('Mobile money', m(d.sales.mobile))}${row('Card', m(d.sales.card))}${d.sales.refunds ? row('Refunds already taken off', m(d.sales.refunds)) : ''}${row('Total sales', m(d.sales.total), true)}${d.credit && d.credit.held ? row('− Credit not paid yet (held back)', m(d.credit.held)) : ''}${d.credit && d.credit.collected ? row('+ Collected from credit customers', m(d.credit.collected)) : ''}
   </table>
 
   <h2>Expenses</h2>

@@ -84,6 +84,7 @@ export async function downloadExcel(o: Opts) {
       const orig = saleById.get(x.saleId);
       refunds.push({
         ws: wsName, dt: new Date(x.ts), tx: x.txId, issuedBy: x.by || '', soldBy: orig?.cashier || '', method: payLabel(x.method), reason: x.reason || '',
+        onCredit: !!orig && (orig.method || orig.paymentMethod) === 'credit', // a refund on a credit sale only lowers what the customer owes
         amount: r2(x.amount), items: (x.lines || []).map((l: any) => `${l.qty} x ${l.name}${l.variant ? ' (' + l.variant + ')' : ''}${l.restock ? ' [back to stock]' : ' [lost]'}`).join('; '),
       });
     });
@@ -215,21 +216,23 @@ export async function downloadExcel(o: Opts) {
 
   // ---------- Daily sales (by calendar date; one row per day per workspace) ----------
   const dayMap = new Map<string, any>();
-  const dd = (ws: string, d: Date) => { const k = `${ws}|${d.getTime()}`; if (!dayMap.has(k)) dayMap.set(k, { ws, day: d, count: 0, total: 0, cash: 0, mobile: 0, card: 0, discount: 0, cogs: 0, refunds: 0, expenses: 0 }); return dayMap.get(k); };
-  sales.forEach(s => { const x = dd(s.ws, s.day); x.count++; x.total += s.total; x.discount += s.discount; x.cogs += s.cogs; if (s.method === 'Cash') x.cash += s.total; else if (s.method === 'Mobile money') x.mobile += s.total; else if (s.method === 'Card') x.card += s.total; });
-  refunds.forEach(r => { dd(r.ws, dayOf(r.dt.getTime())).refunds += r.amount; });
+  const dd = (ws: string, d: Date) => { const k = `${ws}|${d.getTime()}`; if (!dayMap.has(k)) dayMap.set(k, { ws, day: d, count: 0, total: 0, cash: 0, mobile: 0, card: 0, discount: 0, cogs: 0, refunds: 0, expenses: 0, creditHeld: 0, creditCollected: 0 }); return dayMap.get(k); };
+  sales.forEach(s => { const x = dd(s.ws, s.day); x.count++; x.total += s.total; x.discount += s.discount; x.cogs += s.cogs; if (s.method === 'Cash') x.cash += s.total; else if (s.method === 'Mobile money') x.mobile += s.total; else if (s.method === 'Card') x.card += s.total; else if (s.method === 'On credit') x.creditHeld += s.total; });
+  refunds.forEach(r => { const x = dd(r.ws, dayOf(r.dt.getTime())); x.refunds += r.amount; if (r.onCredit) x.creditHeld -= r.amount; });
+  creditPays.filter(c => c.status === 'Active').forEach(c => { dd(c.ws, dayOf(c.dt.getTime())).creditCollected += c.amount; }); // credit money received goes back into profit on the day received
   expenses.filter(e => e.status === 'Active').forEach(e => { dd(e.ws, dayOf(e.dt.getTime())).expenses += e.amount; });
-  const days = [...dayMap.values()].sort((a, b) => a.day - b.day || a.ws.localeCompare(b.ws)).map(x => ({ ...x, net: r2(x.total - x.refunds), profit: r2(x.total - x.refunds - x.cogs - x.expenses) }));
+  const days = [...dayMap.values()].sort((a, b) => a.day - b.day || a.ws.localeCompare(b.ws)).map(x => ({ ...x, net: r2(x.total - x.refunds), profit: r2(x.total - x.refunds - x.creditHeld + x.creditCollected - x.cogs - x.expenses) }));
   const wsDays = make('Daily Sales', [
     { h: 'Workspace', k: 'ws', w: 12 }, { h: 'Date', k: 'day', w: 14, f: D }, { h: 'Number of sales', k: 'count', w: 10 }, { h: `Total sold (${K})`, k: 'total', w: 14, f: MONEY },
     { h: `Cash (${K})`, k: 'cash', w: 13, f: MONEY }, { h: `Mobile money (${K})`, k: 'mobile', w: 14, f: MONEY }, { h: `Card (${K})`, k: 'card', w: 12, f: MONEY },
     { h: `Discounts (${K})`, k: 'discount', w: 12, f: MONEY }, { h: `Refunds (${K})`, k: 'refunds', w: 12, f: MONEY }, { h: `Net sales (${K})`, k: 'net', w: 14, f: MONEY },
     { h: `Cost of goods (${K})`, k: 'cogs', w: 14, f: MONEY }, { h: `Expenses (${K})`, k: 'expenses', w: 13, f: MONEY }, { h: `Profit (${K})`, k: 'profit', w: 14, f: MONEY },
-  ], days.map(x => ({ ...x, total: r2(x.total), cash: r2(x.cash), mobile: r2(x.mobile), card: r2(x.card), discount: r2(x.discount), refunds: r2(x.refunds), cogs: r2(x.cogs), expenses: r2(x.expenses) })));
+    { h: `Credit not paid yet - held back from profit (${K})`, k: 'creditHeld', w: 18, f: MONEY }, { h: `Credit collected - added to profit (${K})`, k: 'creditCollected', w: 18, f: MONEY },
+  ], days.map(x => ({ ...x, creditHeld: r2(x.creditHeld), creditCollected: r2(x.creditCollected), total: r2(x.total), cash: r2(x.cash), mobile: r2(x.mobile), card: r2(x.card), discount: r2(x.discount), refunds: r2(x.refunds), cogs: r2(x.cogs), expenses: r2(x.expenses) })));
   days.forEach((x, i) => {
     const r = i + 2;
     wsDays.getCell(`J${r}`).value = { formula: `D${r}-I${r}`, result: x.net };
-    wsDays.getCell(`M${r}`).value = { formula: `D${r}-I${r}-K${r}-L${r}`, result: x.profit };
+    wsDays.getCell(`M${r}`).value = { formula: `D${r}-I${r}-N${r}+O${r}-K${r}-L${r}`, result: x.profit }; // net sales - credit not paid + credit collected - cost of goods - expenses
   });
 
   // ---------- Customer credit ----------
@@ -319,15 +322,19 @@ export async function downloadExcel(o: Opts) {
   const rNet = line('NET SALES (sold minus refunds)', () => ({ f: '0', v: 0 }), true);
   ['B', 'C'].forEach((c, i) => { const ws = i ? 'Wholesale' : 'Bar'; sm.getCell(`${c}${rNet}`).value = { formula: `${c}${rSold}-${c}${rRef}`, result: r2(sumArr(inWs(sales, ws), 'total') - sumArr(inWs(refunds, ws), 'amount')) }; });
   sm.getCell(`D${rNet}`).value = { formula: `B${rNet}+C${rNet}`, result: r2(sumArr(sales, 'total') - sumArr(refunds, 'amount')) };
+  const heldOf = (ws: string) => r2(sumArr(inWs(sales, ws).filter(s => s.method === 'On credit'), 'total') - sumArr(inWs(refunds, ws).filter(r => r.onCredit), 'amount'));
+  const collOf = (ws: string) => r2(sumArr(inWs(creditPays, ws).filter(c => c.status === 'Active'), 'amount'));
+  const rHeld = line('Credit not paid yet (held back from profit)', ws => ({ f: String(heldOf(ws)), v: heldOf(ws) }));
+  const rColl = line('Collected from credit customers (added to profit)', ws => ({ f: String(collOf(ws)), v: collOf(ws) }));
   const rCogs = line('Cost of goods sold', ws => ({ f: `SUMIFS(Sales!$P$2:$P$${sN2},Sales!$A$2:$A$${sN2},"${ws}")`, v: sumArr(inWs(sales, ws), 'cogs') }));
   const rExp = line('Expenses (active only)', ws => ({ f: `SUMIFS(Expenses!$D$2:$D$${eN},Expenses!$A$2:$A$${eN},"${ws}",Expenses!$J$2:$J$${eN},"Active")`, v: sumArr(inWs(expenses, ws).filter(e => e.status === 'Active'), 'amount') }));
-  const rProfit = line('PROFIT (net sales − cost of goods − expenses)', () => ({ f: '0', v: 0 }), true);
+  const rProfit = line('PROFIT (net sales − credit not paid + credit collected − cost of goods − expenses)', () => ({ f: '0', v: 0 }), true);
   ['B', 'C'].forEach((c, i) => {
     const ws = i ? 'Wholesale' : 'Bar';
-    const v = sumArr(inWs(sales, ws), 'total') - sumArr(inWs(refunds, ws), 'amount') - sumArr(inWs(sales, ws), 'cogs') - sumArr(inWs(expenses, ws).filter(e => e.status === 'Active'), 'amount');
-    sm.getCell(`${c}${rProfit}`).value = { formula: `${c}${rNet}-${c}${rCogs}-${c}${rExp}`, result: r2(v) };
+    const v = sumArr(inWs(sales, ws), 'total') - sumArr(inWs(refunds, ws), 'amount') - heldOf(ws) + collOf(ws) - sumArr(inWs(sales, ws), 'cogs') - sumArr(inWs(expenses, ws).filter(e => e.status === 'Active'), 'amount');
+    sm.getCell(`${c}${rProfit}`).value = { formula: `${c}${rNet}-${c}${rHeld}+${c}${rColl}-${c}${rCogs}-${c}${rExp}`, result: r2(v) };
   });
-  sm.getCell(`D${rProfit}`).value = { formula: `B${rProfit}+C${rProfit}`, result: r2(sumArr(sales, 'total') - sumArr(refunds, 'amount') - sumArr(sales, 'cogs') - sumArr(expenses.filter(e => e.status === 'Active'), 'amount')) };
+  sm.getCell(`D${rProfit}`).value = { formula: `B${rProfit}+C${rProfit}`, result: r2(sumArr(sales, 'total') - sumArr(refunds, 'amount') - heldOf('Bar') - heldOf('Wholesale') + collOf('Bar') + collOf('Wholesale') - sumArr(sales, 'cogs') - sumArr(expenses.filter(e => e.status === 'Active'), 'amount')) };
   line('Lost stock found at End of Day (at cost, not yet in profit)', ws => ({ f: `SUMIFS('End of Day Shifts'!$S$2:$S$${Math.max(shifts.length, 1) + 1},'End of Day Shifts'!$A$2:$A$${Math.max(shifts.length, 1) + 1},"${ws}")`, v: sumArr(inWs(shifts, ws), 'shrinkValue') }));
   sm.addRow([]);
   const first = sales.length ? sales[0].dt : null, last = sales.length ? sales[sales.length - 1].dt : null;

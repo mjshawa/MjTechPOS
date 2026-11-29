@@ -26,6 +26,29 @@ export const DEFAULT_POLICY: CreditPolicy = { kind: 'cpol', staffMayAdd: false, 
 export const isCreditSale = (s: any) => (s?.method || s?.paymentMethod) === 'credit' && !!s?.credit?.customerId;
 export const payLabel = (m: string) => (m === 'mobile' ? 'Mobile money' : m === 'card' ? 'Card' : m === 'cash' ? 'Cash' : m === 'credit' ? 'On credit' : m || '-');
 
+/** A sale paid on credit (no money came in yet). Used for profit, where the whole amount is held back until it is paid. */
+export const isOnCredit = (s: any) => (s?.method || s?.paymentMethod) === 'credit';
+export const creditSaleIds = (sales: any[]) => new Set<string>(sales.filter(isOnCredit).map(s => s.id));
+
+/**
+ * PROFIT RULE (credit is held back until it is paid):
+ *   money in = ordinary sales - ordinary refunds  +  credit payments actually received
+ *   cost of goods still counts on the day of the sale (the drinks are gone).
+ * So credit given comes OUT of profit, and each payment received goes back IN on the day it is received.
+ * A refund on a credit sale only reduces what the customer owes (no cash moved), so it does not change money in.
+ *
+ *   given     = credit sales made in the window
+ *   refunded  = refunds in the window that belong to credit sales (any date of sale)
+ *   held      = given - refunded      (taken out of profit)
+ *   collected = payments received in the window (put back into profit)
+ */
+export function creditHold(windowSales: any[], windowRefunds: any[], windowPayments: any[], allCreditIds: Set<string>) {
+  const given = windowSales.filter(isOnCredit).reduce((a, s) => a + (s.total || 0), 0);
+  const refunded = windowRefunds.filter(r => allCreditIds.has(r.saleId)).reduce((a, r) => a + (r.amount || 0), 0);
+  const collected = windowPayments.reduce((a, p) => a + (p.amount || 0), 0);
+  return { given: r2(given), refunded: r2(refunded), held: r2(given - refunded), collected: r2(collected) };
+}
+
 /** "2026-12-05" -> the end of that day, or null */
 export const dueTs = (d: any): number | null => {
   if (!d || typeof d !== 'string') return null;
@@ -131,4 +154,42 @@ export function creditByShift(sales: any[], drawers: any[]): CreditShift[] {
   const list = [...out.values()];
   list.forEach(sh => { sh.customers.sort((a, b) => b.total - a.total); sh.customers.forEach(c => c.sales.sort((a, b) => a.ts - b.ts)); });
   return list.sort((a, b) => b.from - a.from);
+}
+
+// ---------- STAFF CARDS: credit given by each staff member, then by customer, from the ledger ----------
+export type StaffCustomer = {
+  id: string; name: string; phone: string;
+  taken: number; refunded: number; paid: number; owes: number; overdue: boolean;
+  rows: SaleRow[];           // this staff member's sales to this customer, oldest first (each has .sale.items)
+};
+export type StaffCredit = {
+  key: string; name: string; given: number; refunded: number; paid: number; owed: number; count: number; overdueAmount: number;
+  customers: StaffCustomer[];
+};
+
+/**
+ * One entry per staff member (the cashier who rang up the credit sale). "owed" counts only the still-unpaid part of THEIR sales,
+ * using the same oldest-first matching as the ledger, so every figure agrees with the Credits screen.
+ */
+export function creditByStaff(ledger: Map<string, CustLedger>): StaffCredit[] {
+  const out = new Map<string, StaffCredit>();
+  ledger.forEach(L => {
+    L.rows.forEach(r => {
+      const s = r.sale;
+      const key = s.cashierId || s.cashier || '?';
+      let st = out.get(key);
+      if (!st) { st = { key, name: s.cashier || 'Unknown', given: 0, refunded: 0, paid: 0, owed: 0, count: 0, overdueAmount: 0, customers: [] }; out.set(key, st); }
+      const cid = s.credit.customerId;
+      let c = st.customers.find(x => x.id === cid);
+      if (!c) { c = { id: cid, name: s.credit.customerName || s.customer || 'Unknown', phone: s.credit.phone || '', taken: 0, refunded: 0, paid: 0, owes: 0, overdue: false, rows: [] }; st.customers.push(c); }
+      const refunded = r2((s.total || 0) - r.due);
+      c.rows.push(r); c.taken = r2(c.taken + (s.total || 0)); c.refunded = r2(c.refunded + refunded); c.paid = r2(c.paid + r.paid); c.owes = r2(c.owes + r.open);
+      if (r.overdue) c.overdue = true;
+      st.given = r2(st.given + (s.total || 0)); st.refunded = r2(st.refunded + refunded); st.paid = r2(st.paid + r.paid); st.owed = r2(st.owed + r.open); st.count += 1;
+      if (r.overdue) st.overdueAmount = r2(st.overdueAmount + r.open);
+    });
+  });
+  const list = [...out.values()];
+  list.forEach(st => { st.customers.sort((a, b) => b.owes - a.owes || b.taken - a.taken); st.customers.forEach(c => c.rows.sort((a, b) => a.sale.ts - b.sale.ts)); });
+  return list.sort((a, b) => b.owed - a.owed || b.given - a.given);
 }

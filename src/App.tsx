@@ -70,7 +70,7 @@ import StockHistoryModal from './StockHistoryModal';
 import ShiftRecordModal from './ShiftRecordModal';
 import MySalesView from './MySalesView';
 import CreditsView from './CreditsView';
-import { buildLedger, balanceOf, checkGive, creditGiven, isCreditSale, DEFAULT_POLICY, CreditCustomer } from './credits';
+import { buildLedger, balanceOf, checkGive, creditGiven, isCreditSale, isOnCredit, creditSaleIds, creditHold, DEFAULT_POLICY, CreditCustomer } from './credits';
 import MoneySimple, { ShiftMoneyCard } from './MoneySimple';
 import ReprintView from './ReprintView';
 import ExpensesView, { PAID_FROM } from './ExpensesView';
@@ -435,20 +435,26 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const costOf = new Map<string, number>(products.map((p: any) => [p.id, p.cost || 0]));
     const days = new Map<string, any>();
     let orders = 0, itemsSold = 0;
-    const day = (k: string) => { if (!days.has(k)) days.set(k, { day: k, revenue: 0, cogs: 0, expenses: 0 }); return days.get(k); };
+    // CREDIT RULE: a credit sale adds nothing to revenue until the customer pays. Each payment received is added on the day it is received.
+    const creditIds = creditSaleIds(salesHistory);
+    const day = (k: string) => { if (!days.has(k)) days.set(k, { day: k, revenue: 0, cogs: 0, expenses: 0, creditHeld: 0, creditCollected: 0 }); return days.get(k); };
     salesHistory.filter((x: any) => x.ts >= from).forEach((x: any) => {
       const d = day(dk(x.ts));
       orders += 1;
       (x.items || []).forEach((i: any) => { itemsSold += i.qty || 0; });
-      d.revenue += x.total || 0;
+      if (isOnCredit(x)) d.creditHeld += x.total || 0; else d.revenue += x.total || 0;
       // new sales store cost per item; older sales fall back to the product's current cost
       (x.items || []).forEach((i: any) => { d.cogs += (i.qty || 0) * (i.cost ?? costOf.get(i.productId) ?? 0); });
     });
     refunds.filter((r: any) => r.ts >= from).forEach((r: any) => {
       const d = day(dk(r.ts));
-      d.revenue -= r.amount || 0;
+      if (creditIds.has(r.saleId)) d.creditHeld -= r.amount || 0; else d.revenue -= r.amount || 0; // a credit refund only lowers what the customer owes
       // cost comes back only for items returned to stock; spilled/damaged items stay a loss
       (r.lines || []).filter((l: any) => l.restock).forEach((l: any) => { d.cogs -= l.qty * (l.cost ?? costOf.get(l.productId) ?? 0); });
+    });
+    liveCreditPayments.filter((x: any) => x.ts >= from).forEach((x: any) => {
+      const d = day(dk(x.ts));
+      d.revenue += x.amount || 0; d.creditCollected += x.amount || 0; // money received from a credit customer goes back into profit
     });
     const catMap = new Map<string, number>();
     liveExpenses.filter((x: any) => x.ts >= from).forEach((x: any) => {
@@ -461,13 +467,16 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const revenue = list.reduce((a, d) => a + d.revenue, 0);
     const cogs = list.reduce((a, d) => a + d.cogs, 0);
     const expensesTotal = list.reduce((a, d) => a + d.expenses, 0);
+    const creditHeld = list.reduce((a, d) => a + d.creditHeld, 0);
+    const creditCollected = list.reduce((a, d) => a + d.creditCollected, 0);
     return {
       orders, itemsSold, revenue, cogs, expenses: expensesTotal, shrink, net: revenue - cogs - expensesTotal - shrink,
+      creditHeld, creditCollected, salesAll: revenue + creditHeld - creditCollected, // salesAll = every sale made, credit included, after refunds
       // oldest -> newest, for the line chart (last 60 days max so 'All' stays readable)
       series: [...list].reverse().slice(-60).map(d => ({ day: d.day.slice(5), revenue: Math.round(d.revenue * 100) / 100, expenses: Math.round(d.expenses * 100) / 100, net: Math.round(d.net * 100) / 100 })),
       days: list.slice(0, 14), byCat: [...catMap.entries()].sort((a, b) => b[1] - a[1]),
     };
-  }, [profitPeriod, salesHistory, refunds, liveExpenses, closedShifts, products, stockLog]);
+  }, [profitPeriod, salesHistory, refunds, liveExpenses, closedShifts, products, stockLog, liveCreditPayments]);
 
   const queueExpense = (entry: any) => {
     setExpenses((prev: any[]) => [entry, ...prev]);
@@ -698,15 +707,28 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
       retailSales: shiftSales.reduce((a: number, x: any) => a + (x.retailSales || 0), 0) - shiftRefundTotals.retail,
       refundTotal: shiftRefundTotals.total,
       shrinkageValue: 0, shrinkageUnits: 0,
+      ...(() => { // credit held back / collected in this shift (see creditHold in credits.ts)
+        const h = creditHold(shiftSales, refunds.filter((x: any) => x.shiftKey === shiftKey), liveCreditPayments.filter((x: any) => x.shiftKey === shiftKey), creditSaleIds(salesHistory));
+        return { creditHeld: h.held, creditCollected: h.collected };
+      })(),
     };
-  }, [isEodLocked, shiftSales, shiftStart, totalSalesVolume, shiftRefundTotals]);
-  const calendarShifts = useMemo(
-    () => (openShiftSummary ? [openShiftSummary, ...closedShifts] : closedShifts).map((sh: any) => {
+  }, [isEodLocked, shiftSales, shiftStart, totalSalesVolume, shiftRefundTotals, refunds, liveCreditPayments, salesHistory, shiftKey]);
+  const calendarShifts = useMemo(() => {
+    // credit held back / collected per closed shift, so the Calendar follows the same profit rule as everything else
+    const ids = creditSaleIds(salesHistory);
+    const creditSalesOnly = salesHistory.filter(isOnCredit);
+    const refBy = new Map<string, any[]>(), payBy = new Map<string, any[]>();
+    refunds.forEach((x: any) => { if (ids.has(x.saleId)) refBy.set(x.shiftKey, [...(refBy.get(x.shiftKey) || []), x]); });
+    liveCreditPayments.forEach((x: any) => { payBy.set(x.shiftKey, [...(payBy.get(x.shiftKey) || []), x]); });
+    return (openShiftSummary ? [openShiftSummary, ...closedShifts] : closedShifts).map((sh: any) => {
       const x = expensesFor(sh);
-      return { ...sh, expenses: x.total, tillExpenses: x.till };
-    }),
-    [openShiftSummary, closedShifts, expensesByShift]
-  );
+      if (sh.id === 'open') return { ...sh, expenses: x.total, tillExpenses: x.till };
+      const dev = sh.deviceId || deviceId, key = `${dev}:${sh.openedAt}`, to = sh.closedAt ?? Date.now();
+      const mine = creditSalesOnly.filter((s: any) => s.ts >= sh.openedAt && s.ts <= to && (!s.deviceId || s.deviceId === dev));
+      const h = creditHold(mine, refBy.get(key) || [], payBy.get(key) || [], ids);
+      return { ...sh, expenses: x.total, tillExpenses: x.till, creditHeld: h.held, creditCollected: h.collected };
+    });
+  }, [openShiftSummary, closedShifts, expensesByShift, salesHistory, refunds, liveCreditPayments]);
 
   // ---------- ONE-TIME CATALOG UPDATE (v2) ----------
   // Devices that already have saved items get the new layout without losing stock, prices or sales history:
@@ -1194,12 +1216,16 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const shrinkValue = r2n((closed ? (sh.shrinkageValue || 0) : eodMetrics.totalShrinkageValue) + writeOffs.reduce((a: number, l: any) => a + (l.qty || 0) * (l.cost || 0), 0));
     const shrinkUnits = (closed ? (sh.shrinkageUnits || 0) : eodMetrics.totalShrinkageUnits) + writeOffs.reduce((a: number, l: any) => a + (l.qty || 0), 0);
     const netSales = grossSold - refundTotal;
-    const grossProfit = netSales - cogs;
+    // PROFIT RULE: credit given this shift is held back, money received from credit customers this shift is added back
+    const hold = creditHold(sales, refs, pays, creditSaleIds(salesHistory));
+    const moneyIn = netSales - hold.held + hold.collected;
+    const grossProfit = moneyIn - cogs;
     const drawerRows = drawers.filter((d: any) => d.openedAt >= from && d.openedAt <= to && (!d.deviceId || d.deviceId === dev))
       .map((d: any) => ({ staffName: d.staffName, float: d.float || 0, salesCount: d.salesCount || 0, cashSales: d.cashSales || 0, mobileSales: d.mobileSales, creditCount: d.creditCount, creditTotal: d.creditTotal, collectedCash: d.collectedCash || 0, expected: d.expected || 0, counted: d.counted || 0, variance: d.variance || 0 }));
     return {
       openedAt: from, closedAt: closed ? sh.closedAt : null, closedBy: sh.closedBy || null, deviceName: sh.deviceName || null,
       salesCount: sales.length, grossSold: r2n(grossSold), refundTotal: r2n(refundTotal), refundCount: refs.length, netSales: r2n(netSales),
+      creditHeld: r2n(hold.held), creditCollectedIn: r2n(hold.collected), moneyIn: r2n(moneyIn),
       byMethod: { cash: r2n(byMethod.cash || 0), mobile: r2n(byMethod.mobile || 0), card: r2n(byMethod.card || 0), credit: r2n(byMethod.credit || 0) },
       credit: { count: creditSalesN.length, total: r2n(creditSalesN.reduce((a: number, x: any) => a + (x.total || 0), 0)), collected: { cash: r2n(collected.cash), mobile: r2n(collected.mobile), card: r2n(collected.card), total: r2n(collected.total), count: collected.count }, payments: pays },
       cogs: r2n(cogs), grossProfit: r2n(grossProfit), expenseTotal: r2n(expenseTotal), shrinkValue, shrinkUnits,
@@ -1286,6 +1312,8 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const by: Record<string, number> = { cash: 0, mobile: 0, card: 0 };
     shiftSales.forEach((x: any) => { by[x.method] = (by[x.method] || 0) + x.total; });
     ['cash', 'mobile', 'card'].forEach(k => { by[k] -= shiftRefundTotals[k] || 0; });
+    // credit rule: credit given this shift is held back, credit money received this shift is added back
+    const hold = creditHold(shiftSales, refunds.filter((x: any) => x.shiftKey === shiftKey), liveCreditPayments.filter((x: any) => x.shiftKey === shiftKey), creditSaleIds(salesHistory));
     printHtml(buildEodReportHtml({
       title: 'End of Day Report', workspace: `${bizName || BRAND.product} · ${WS_LABEL}`, businessLine: businessLine(business), product: BRAND.product, cashier: user.name,
       opened: fmtDateTime(shiftStart), printed: fmtDateTime(Date.now()), money,
@@ -1294,7 +1322,8 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
         rows: [...shiftExpenseList].reverse().map((x: any) => ({ category: x.category, payee: x.payee, note: x.note, amount: x.amount, late: x.afterClose, paidFrom: PAID_FROM.find(f => f.id === x.paidFrom)?.label || x.paidFrom })),
         total: shiftExpenseTotals.total, till: shiftExpenseTotals.till,
       },
-      net: totalSalesVolume - shiftExpenseTotals.total,
+      credit: { held: hold.held, collected: hold.collected },
+      net: totalSalesVolume - hold.held + hold.collected - shiftExpenseTotals.total,
       cash: { float: cashFloatNum, sales: shiftCashSales, tillExpenses: shiftExpenseTotals.till, expected: cashExpected, counted: cashCountedNum, variance: cashVariance },
       stock: scopedProducts.map((p: any) => ({ name: p.name, sku: p.sku, start: p.startingStock, sold: p.unitsSold, expected: p.stock, actual: physicalCounts[p.id] !== undefined ? physicalCounts[p.id] : p.stock })),
       shrinkage: { value: eodMetrics.totalShrinkageValue, units: eodMetrics.totalShrinkageUnits },
@@ -2462,7 +2491,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-bold text-slate-100">Profit &amp; Expenses</h3>
-                    <p className="text-xs text-slate-500">Profit = Sales − cost of the items sold − expenses − lost stock. Stock you add with Receive Stock is counted when it is sold, so do not enter it as an expense.</p>
+                    <p className="text-xs text-slate-500">Profit = Money in − cost of the items sold − expenses − lost stock. Credit sales only count as money in once the customer pays. Stock you add with Receive Stock is counted when it is sold, so do not enter it as an expense.</p>
                   </div>
                   <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
                     {[['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All']].map(([id, label]) => (
@@ -2473,7 +2502,10 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                 </div>
                 <div style={cardGrid(170, 12)}>
                   {[
-                    ['Revenue', profit.revenue, 'text-emerald-400', ''],
+                    ['Sales made', profit.salesAll, 'text-slate-100', ''],
+                    ['Credit not paid yet', profit.creditHeld, 'text-sky-300', '-'],
+                    ['Credit collected', profit.creditCollected, 'text-emerald-400', '+'],
+                    ['Money in', profit.revenue, 'text-emerald-400', ''],
                     ['Cost of goods', profit.cogs, 'text-slate-100', '-'],
                     ['Gross profit', profit.revenue - profit.cogs, 'text-amber-400', ''],
                     ['Expenses', profit.expenses, 'text-rose-400', '-'],
@@ -2486,14 +2518,18 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                     </div>
                   ))}
                 </div>
+                <p className="text-xs text-slate-400">
+                  Credit rule: what customers take on credit is held back from profit until they pay. Each payment you receive is added back on the day it is received.
+                  {' '}Money in = Sales made − Credit not paid yet + Credit collected. Owed to you now (all credit customers): <b className="text-sky-300 font-mono">{money([...creditLedger.values()].reduce((a: number, l: any) => a + l.balance, 0))}</b>
+                </p>
                 {profit.revenue > 0 && (
-                  <p className="text-xs text-slate-400">Profit {((profit.net / profit.revenue) * 100).toFixed(1)}% of sales · Expenses are {((profit.expenses / profit.revenue) * 100).toFixed(1)}% of sales</p>
+                  <p className="text-xs text-slate-400">Profit {((profit.net / profit.revenue) * 100).toFixed(1)}% of money in · Expenses are {((profit.expenses / profit.revenue) * 100).toFixed(1)}% of money in</p>
                 )}
                 <div className="grid gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
                   <div className="overflow-x-auto">
                     <p className="text-[11px] font-bold uppercase text-slate-500 mb-2">By day (latest 14)</p>
                     <table className="w-full text-xs text-slate-300" style={{ minWidth: 380 }}>
-                      <thead className="text-slate-500 uppercase text-[10px]"><tr><th className="text-left py-1">Day</th><th className="text-right">Sales</th><th className="text-right">Item Cost</th><th className="text-right">Expenses</th><th className="text-right">Profit</th></tr></thead>
+                      <thead className="text-slate-500 uppercase text-[10px]"><tr><th className="text-left py-1">Day</th><th className="text-right">Money in</th><th className="text-right">Item Cost</th><th className="text-right">Expenses</th><th className="text-right">Profit</th></tr></thead>
                       <tbody className="divide-y divide-slate-800">
                         {profit.days.length === 0 && <tr><td colSpan={5} className="py-3 text-slate-500">No sales or expenses in this period.</td></tr>}
                         {profit.days.map((d: any) => (
@@ -2557,7 +2593,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                   <span className="text-xs text-slate-500 uppercase font-bold">Profit</span>
                   <p className={`text-3xl font-extrabold font-mono mt-2 ${profit.net < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{money(profit.net)}</p>
                   <span className="text-xs text-slate-400 mt-2 block">
-                    {profit.revenue > 0 ? `${((profit.net / profit.revenue) * 100).toFixed(1)}% of sales` : 'No sales in this period'}
+                    {profit.revenue > 0 ? `${((profit.net / profit.revenue) * 100).toFixed(1)}% of money in` : 'No money in this period'}
                   </span>
                 </div>
               </div>
@@ -2587,7 +2623,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                         <YAxis stroke="#94a3b8" fontSize={11} width={52} />
                         <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155' }} formatter={(v: any) => money(Number(v))} />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Line type="monotone" dataKey="revenue" name="Sales" stroke="#34d399" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+                        <Line type="monotone" dataKey="revenue" name="Money in" stroke="#34d399" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
                         <Line type="monotone" dataKey="expenses" name="Expenses" stroke="#fb7185" strokeWidth={2} dot={{ r: 2 }} />
                         <Line type="monotone" dataKey="net" name="Profit" stroke="#f59e0b" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
                       </LineChart>

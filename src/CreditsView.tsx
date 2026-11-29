@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { HandCoins, Plus, Search, ChevronDown, ChevronRight, Ban, AlertCircle, Check, ShieldCheck } from 'lucide-react';
-import { CreditCustomer, CreditPolicy, CustLedger, payLabel, r2, creditByShift } from './credits';
+import { HandCoins, Plus, Search, ChevronDown, ChevronRight, Ban, AlertCircle, Check, ShieldCheck, Users } from 'lucide-react';
+import { CreditCustomer, CreditPolicy, CustLedger, SaleRow, payLabel, r2, creditByShift, creditByStaff } from './credits';
 
 /**
  * Credits: customers who take goods now and pay later.
@@ -44,6 +44,39 @@ export default function CreditsView(p: Props) {
   const shifts = useMemo(() => (isOwner ? creditByShift(p.creditSales || [], p.shiftDrawers || []) : []), [isOwner, p.creditSales, p.shiftDrawers]);
   const shiftsGrand = useMemo(() => ({ total: r2(shifts.reduce((a, x) => a + x.total, 0)), customers: new Set(shifts.flatMap(x => x.customers.map(c => c.key))).size }), [shifts]);
 
+  // staff cards: credit given by each staff member (staff see only their own card)
+  const [openStaff, setOpenStaff] = useState<string | null>(null);        // null = default, '' = closed on purpose
+  const [openStaffCust, setOpenStaffCust] = useState<string | null>(null);
+  const [showAllSalesFor, setShowAllSalesFor] = useState<string | null>(null);
+  const staffCards = useMemo(() => {
+    const all = creditByStaff(ledger);
+    return isOwner ? all : all.filter(x => x.key === user.id || x.name === user.name);
+  }, [ledger, isOwner, user.id, user.name]);
+  const activeStaffKey = openStaff ?? (!isOwner ? staffCards[0]?.key ?? '' : '');
+  const activeStaff = staffCards.find(x => x.key === activeStaffKey) || null;
+  const itemsText = (s: any) => (s.items || []).map((i: any) => `${p.typeOf ? p.typeOf(i.productId) + ': ' : ''}${i.qty} × ${[i.name, i.variant].filter(Boolean).join(' ')}${i.pack && i.pack !== 'single' ? ' (' + (i.packUnit || i.pack) + ')' : ''} = ${money((i.price || 0) * (i.qty || 0))}`).join('  ·  ');
+  const saleStatus = (r: SaleRow) => r.open <= 0.005 ? { t: 'Paid', tone: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' }
+    : r.overdue ? { t: 'Overdue', tone: 'text-rose-400 bg-rose-500/10 border-rose-500/30' }
+    : r.paid > 0 ? { t: 'Part paid', tone: 'text-amber-400 bg-amber-500/10 border-amber-500/30' }
+    : { t: 'Unpaid', tone: 'text-sky-300 bg-sky-500/10 border-sky-500/30' };
+  const saleLine = (r: SaleRow) => (
+    <div key={r.sale.id} className="border-t border-slate-800 pt-1.5 text-slate-400">
+      <div className="flex flex-wrap justify-between gap-2">
+        <span>#{r.sale.txId} · {fmtDateTime(r.sale.ts)} · {r.sale.cashier}{r.sale.credit?.dueDate ? ` · due ${r.sale.credit.dueDate}` : ''}{r.sale.credit?.note ? ` · ${r.sale.credit.note}` : ''}</span>
+        <span className="flex items-center gap-2">
+          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${saleStatus(r).tone}`}>{saleStatus(r).t}</span>
+          <span className="font-mono text-slate-200">{money(r.sale.total)}</span>
+        </span>
+      </div>
+      <div className="text-slate-500">{itemsText(r.sale)}</div>
+      {(r.paid > 0 || r.due < (r.sale.total || 0) - 0.005) && (
+        <div className="text-slate-500">
+          {r.due < (r.sale.total || 0) - 0.005 ? `refunded ${money(r.sale.total - r.due)} · ` : ''}paid {money(r.paid)}{r.open > 0.005 ? <> · <b className="text-amber-400">still owes {money(r.open)}</b></> : null}
+        </div>
+      )}
+    </div>
+  );
+
   const canAdd = isOwner || policy.staffMayAdd;
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -56,6 +89,8 @@ export default function CreditsView(p: Props) {
   const outstanding = r2([...ledger.values()].reduce((a, l) => a + l.balance, 0));
   const owing = [...ledger.values()].filter(l => l.balance > 0.005).length;
   const overdueTotal = r2([...ledger.values()].reduce((a, l) => a + l.overdueAmount, 0));
+  const takenTotal = r2([...ledger.values()].reduce((a, l) => a + l.billed, 0));       // every credit sale ever made
+  const paidTotal = r2([...ledger.values()].reduce((a, l) => a + l.paid, 0));          // every payment received
 
   const kpi = (label: string, value: React.ReactNode, tone = 'text-slate-100', sub?: string) => (
     <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl min-w-0">
@@ -104,6 +139,7 @@ export default function CreditsView(p: Props) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
           {kpi('Total owed to you', money(outstanding), outstanding > 0 ? 'text-amber-400' : 'text-slate-100', `${owing} customer${owing === 1 ? '' : 's'} owing`)}
           {kpi('Overdue', money(overdueTotal), overdueTotal > 0 ? 'text-rose-400' : 'text-emerald-400', 'Past the due date')}
+          {kpi('Total credit given (all time)', money(takenTotal), 'text-slate-100', `${money(paidTotal)} paid back so far`)}
           {kpi(isOwner ? 'Credit given this shift' : 'My credit this shift', money(given.total), 'text-slate-100', `${given.count} credit sale${given.count === 1 ? '' : 's'}`)}
           {kpi(isOwner ? 'Collected this shift' : 'I collected this shift', money(collected.total), 'text-emerald-400', `cash ${money(collected.cash)} · mobile ${money(collected.mobile)}${collected.card ? ` · card ${money(collected.card)}` : ''}`)}
         </div>
@@ -145,10 +181,69 @@ export default function CreditsView(p: Props) {
           </div>
         )}
 
+        {/* CREDIT BY STAFF: one card per staff member; click a card to see the people they gave credit to */}
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-bold text-slate-100 flex items-center gap-2"><Users className="h-4 w-4 text-amber-400" /> {isOwner ? 'Credit by staff' : 'My credit'}</h3>
+            <span className="text-xs text-slate-500">{isOwner ? 'Tap a staff card to see the customers they gave credit to.' : 'The customers you gave credit to.'}</span>
+          </div>
+          {staffCards.length === 0 ? <p className="text-xs text-slate-500">No credit has been given yet.</p> : (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+                {staffCards.map(st => {
+                  const on = st.key === activeStaffKey;
+                  return (
+                    <button key={st.key} onClick={() => { setOpenStaff(on ? '' : st.key); setOpenStaffCust(null); }}
+                      className={`text-left rounded-2xl border p-4 transition-colors ${on ? 'bg-amber-500/10 border-amber-500' : 'bg-slate-950/60 border-slate-800 hover:border-amber-500/50'}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-extrabold text-slate-100 truncate">{st.name}</p>
+                        {on ? <ChevronDown className="h-4 w-4 text-amber-400 shrink-0" /> : <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">{st.customers.length} customer{st.customers.length === 1 ? '' : 's'} · {st.count} credit sale{st.count === 1 ? '' : 's'}</p>
+                      <div className="grid grid-cols-2 gap-2 mt-3">
+                        <div><p className="text-[10px] uppercase font-bold text-slate-500">Credit given</p><p className="font-mono font-bold text-slate-100 text-sm whitespace-nowrap">{money(st.given)}</p></div>
+                        <div><p className="text-[10px] uppercase font-bold text-slate-500">Still owed</p><p className={`font-mono font-bold text-sm whitespace-nowrap ${st.owed > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>{money(st.owed)}</p></div>
+                      </div>
+                      {st.overdueAmount > 0.005 && <p className="text-[11px] font-bold text-rose-400 mt-2">Overdue {money(st.overdueAmount)}</p>}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeStaff && (
+                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-slate-100 text-sm">People {isOwner ? activeStaff.name : 'you'} gave credit to</p>
+                    <span className="text-xs text-slate-400">Given <b className="text-slate-100 font-mono">{money(activeStaff.given)}</b> · Paid back <b className="text-emerald-400 font-mono">{money(activeStaff.paid)}</b>{activeStaff.refunded > 0.005 ? <> · Refunded <b className="text-slate-300 font-mono">{money(activeStaff.refunded)}</b></> : null} · Still owed <b className="text-amber-400 font-mono">{money(activeStaff.owed)}</b></span>
+                  </div>
+                  {activeStaff.customers.map(c => {
+                    const ck = `${activeStaff.key}|${c.id}`;
+                    const co = openStaffCust === ck;
+                    return (
+                      <div key={ck} className="bg-slate-900/60 rounded-xl text-xs">
+                        <button onClick={() => setOpenStaffCust(co ? null : ck)} className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-left">
+                          <span className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
+                            {co ? <ChevronDown className="h-4 w-4 text-slate-500" /> : <ChevronRight className="h-4 w-4 text-slate-500" />}
+                            {c.name}{c.phone ? <span className="text-slate-500 font-normal text-xs"> · {c.phone}</span> : null}
+                            {c.overdue && <span className="text-[10px] font-bold text-rose-400 border border-rose-500/30 bg-rose-500/10 rounded-full px-1.5 py-0.5">Overdue</span>}
+                          </span>
+                          <span className="text-slate-400">Took <b className="text-slate-100 font-mono">{money(c.taken)}</b> · Paid <b className="text-emerald-400 font-mono">{money(c.paid)}</b> · Owes <b className={`font-mono ${c.owes > 0.005 ? 'text-amber-400' : 'text-slate-400'}`}>{money(c.owes)}</b></span>
+                        </button>
+                        {co && <div className="px-3 pb-3 space-y-1.5">{c.rows.map(saleLine)}</div>}
+                      </div>
+                    );
+                  })}
+                  <p className="text-[11px] text-slate-600">"Still owed" counts only the unpaid part of this person's credit sales. A customer's payments are matched to their oldest unpaid sale first.</p>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
         {isOwner && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-bold text-slate-100">Credit given by staff shift</h3>
+              <h3 className="font-bold text-slate-100">Credit given, shift by shift</h3>
               <span className="text-xs text-slate-400">All shifts: <b className="text-slate-100 font-mono">{money(shiftsGrand.total)}</b> · {shiftsGrand.customers} customer{shiftsGrand.customers === 1 ? '' : 's'}</span>
             </div>
             {shifts.length === 0 ? <p className="text-xs text-slate-500">No credit has been given yet.</p> : (
@@ -231,6 +326,7 @@ export default function CreditsView(p: Props) {
                         <div className="min-w-0">
                           <p className="font-bold text-slate-100 text-sm truncate">{c.name}{c.addedByStaff && <span className="ml-2 text-[10px] font-bold text-slate-500">added by {c.createdBy}</span>}</p>
                           <p className="text-[11px] text-slate-500">{c.phone || 'no phone'} · limit {c.limit === null ? 'none' : money(c.limit)}{room !== null && !c.blocked ? ` · can still take ${money(room)}` : ''}</p>
+                          <p className="text-[11px] text-slate-400">Took {money(L?.billed || 0)} in total · paid back {money(L?.paid || 0)}{(L?.refunded || 0) > 0.005 ? ` · refunded ${money(L?.refunded || 0)}` : ''}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-3">
@@ -277,20 +373,18 @@ export default function CreditsView(p: Props) {
                           </div>
                         )}
 
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+                          {[['Total taken on credit', money(L?.billed || 0), 'text-slate-100'], ['Refunded', money(L?.refunded || 0), 'text-slate-300'], ['Paid back', money(L?.paid || 0), 'text-emerald-400'], ['Still owes', money(bal), bal > 0.005 ? 'text-amber-400' : 'text-slate-400']].map(([lb, v, tone]) => (
+                            <div key={lb} className="bg-slate-900/60 rounded-lg px-3 py-2"><p className="text-[10px] uppercase font-bold text-slate-500">{lb}</p><p className={`font-mono font-extrabold text-sm whitespace-nowrap ${tone}`}>{v}</p></div>
+                          ))}
+                        </div>
+
                         <div>
-                          <p className="font-bold uppercase text-slate-500 mb-1">Unpaid credit sales</p>
-                          {!L || L.openRows.length === 0 ? <p className="text-slate-500">Nothing unpaid.</p> : (
-                            <div className="space-y-1">
-                              {L.openRows.map(r => (
-                                <div key={r.sale.id} className="flex flex-wrap justify-between gap-2 bg-slate-900/60 rounded-lg px-3 py-2">
-                                  <span className="text-slate-300">#{r.sale.txId} · {fmtDateTime(r.sale.ts)} · {r.sale.cashier}{r.sale.credit?.note ? ` · ${r.sale.credit.note}` : ''}</span>
-                                  <span className="font-mono">
-                                    {r.sale.credit?.dueDate && <span className={`mr-2 ${r.overdue ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>due {r.sale.credit.dueDate}</span>}
-                                    {r.paid > 0 && <span className="text-slate-500 mr-2">paid {money(r.paid)} of {money(r.due)}</span>}
-                                    <b className="text-amber-400">{money(r.open)}</b>
-                                  </span>
-                                </div>
-                              ))}
+                          <p className="font-bold uppercase text-slate-500 mb-1">All credit taken ({L?.rows.length || 0} sale{(L?.rows.length || 0) === 1 ? '' : 's'}, newest first)</p>
+                          {!L || L.rows.length === 0 ? <p className="text-slate-500">Nothing taken on credit yet.</p> : (
+                            <div className="space-y-1.5">
+                              {[...L.rows].reverse().slice(0, showAllSalesFor === c.id ? undefined : 10).map(saleLine)}
+                              {L.rows.length > 10 && <button onClick={() => setShowAllSalesFor(showAllSalesFor === c.id ? null : c.id)} className="text-amber-400 underline">{showAllSalesFor === c.id ? 'Show fewer' : `Show all ${L.rows.length} sales`}</button>}
                             </div>
                           )}
                         </div>
