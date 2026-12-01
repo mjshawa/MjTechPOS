@@ -336,10 +336,11 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     () => salesHistory.filter((s: any) => s.ts > nowTs - DAY_MS).reduce((a: number, s: any) => a + s.total, 0),
     [salesHistory, nowTs]
   );
-  // Sidebar "24h": the last 24 hours, but never before the current shift began, so it goes back to zero when a shift is closed.
+  // Sidebar "Shift sales": everything sold since the shift opened, net of refunds. Tied ONLY to Close Shift —
+  // no rolling clock, no midnight cutoff, so a shift that runs past 24h (or past midnight) keeps counting correctly.
   const sidebar24h = useMemo(
-    () => salesHistory.filter((s: any) => s.ts > Math.max(nowTs - DAY_MS, shiftStart)).reduce((a: number, s: any) => a + s.total, 0),
-    [salesHistory, nowTs, shiftStart]
+    () => salesHistory.filter((s: any) => s.ts >= shiftStart).reduce((a: number, s: any) => a + s.total, 0) - shiftRefundTotals.total,
+    [salesHistory, shiftStart, shiftRefundTotals]
   );
   // Current-shift sales (since last EOD close)
   const shiftSales = useMemo(
@@ -1469,7 +1470,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
               <p className="font-bold text-slate-200 truncate">{user.name}</p>
               <p className="text-slate-500 capitalize">{user.role} · {isEodLocked ? 'Shift closed' : 'Shift open'}</p>
               <p className="text-slate-500">{WS_LABEL} workspace</p>
-              {isOwner && <p className="text-amber-400 font-mono" title="Last 24 hours. Starts again from zero when a shift is closed.">24h: {money(sidebar24h)}</p>}
+              {isOwner && <p className="text-amber-400 font-mono" title="Total sales since this shift opened. Goes back to zero only when staff tap Close Shift.">Shift: {money(sidebar24h)}</p>}
               <button onClick={() => setShowSync(true)} className={`block text-left hover:text-slate-200 ${sync.failed > 0 ? 'text-rose-400' : sync.pending > 0 ? 'text-amber-400' : 'text-slate-500'}`}>
                 {sync.label}
               </button>

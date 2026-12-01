@@ -1,66 +1,38 @@
-UPDATE: Credit is held back from profit until paid + staff credit cards + customer credit totals
-===========================================================================================
-This folder holds ONLY the files that changed. Copy them over your bar-pos-app folder (same paths).
+UPDATE: Sidebar money figure now tied to the shift, not a rolling clock
+========================================================================
+This folder holds ONLY the file that changed. Copy it over your bar-pos-app folder (same path).
 No SQL / Supabase change. No new table. No stored data is changed. Safe to deploy while in production.
 
-FILES TO REPLACE (8)
+FILES TO REPLACE (1)
   src/App.tsx
-  src/credits.ts
-  src/CreditsView.tsx
-  src/CalendarView.tsx
-  src/MoneySimple.tsx
-  src/ShiftRecordModal.tsx
-  src/printReport.ts
-  src/exportExcel.ts
 
 WHAT CHANGED
-1) PROFIT NOW FOLLOWS THE MONEY (credit is held back until the customer pays)
-     Money in = ordinary sales - ordinary refunds + credit payments actually received
-     Cost of goods still counts on the day of the sale (the drinks are gone).
-     - Credit sale: comes OUT of profit (its whole amount is held back).
-     - Customer pays (full or part): the amount goes back IN, on the day it is received.
-     - Cancelled payment: comes back out again.
-     - Refund on a credit sale: only lowers what the customer owes (no cash moved); restocked items still return their cost.
-   Example: K100 credit sale, drinks cost K60.  Day of sale: profit -K60.  Customer pays K40: +K40 that day.  Pays last K60: +K60 that day.  Final: +K40.
-   Applied to:
-     - Sales & Profit page (cards, "By day" table, graph, Profit KPI). New cards: Sales made / Credit not paid yet / Credit collected / Money in.
-     - Shift records and the simple "step by step" money view (Step 3).
-     - Calendar ("Net after expenses" + two new cards).
-     - Printed End of Day report.
-     - Excel: Daily Sales (2 new columns, Profit formula updated) and Summary (2 new lines, Profit formula updated).
-   NOTE: profit is worked out live, so PAST days/shifts that had unpaid credit now show lower profit until it is paid.
-   NOTE: In Excel, the per-sale "Sales" sheet and the "Staff" sheet profit columns are still per sale (before this rule).
-         Daily Sales and Summary follow the rule.
+  The bottom-left sidebar figure used to be a rolling 24-hour total: it looked back exactly 24
+  hours from the current time, so on a long shift it could quietly drop early sales even though
+  the shift was still open.
 
-2) CREDITS TAB: STAFF CARDS
-     One card per staff member: credit given, still owed, number of customers, overdue.
-     Tap a card -> the people they credited appear below (took / paid / owes). Tap a person -> every sale with items, dates, status.
-     Owner sees every staff card. Staff see only their own card (already open).
-     "Still owed" on a card counts only the unpaid part of THAT staff member's sales.
-     The old shift-by-shift list is kept below (owner).
+  It is now simply "Shift: [total]" — everything sold since the shift was opened, net of refunds.
+  It only goes back to zero when staff actually tap Close Shift. There is no midnight cutoff and
+  no 24-hour rolling window involved in this figure anymore.
 
-3) CREDITS TAB: TOTAL EACH CUSTOMER TOOK
-     Each customer row now shows: Took K in total, paid back K (and refunded K if any).
-     Opening a customer shows 4 boxes (Total taken, Refunded, Paid back, Still owes) and "All credit taken":
-     every credit sale including the paid ones (Paid / Part paid / Unpaid / Overdue) with the items.
-     New top card: Total credit given (all time) + how much has been paid back.
+  (The separate "Last 24 hours" figure on the owner's Sales & Profit page is untouched — that one
+  is explicitly labelled as a rolling 24h number and still works exactly as before.)
+
+  Note: this only changes what the sidebar DISPLAYS. The shift itself was already only ever closed
+  by staff tapping Close Shift — there was no automatic close-at-midnight in the code to begin with.
 
 STEP 0  Safety
   cd bar-pos-app
-  git add -A && git commit -m "backup before credit-profit update"
+  git add -A && git commit -m "backup before shift-sidebar update"
 
-STEP 1  Copy the 8 files in src/ over your bar-pos-app/src (say Yes to replace).
+STEP 1  Copy src/App.tsx over your bar-pos-app/src/App.tsx (say Yes to replace).
 
 STEP 2  Test, then deploy
   npm run build            (must finish with no errors)
   npm run preview
-    - Make a credit sale of K100 -> Sales & Profit: "Credit not paid yet" +K100, Money in does not include it.
-    - Credits > customer > Receive payment K40 -> "Credit collected" +K40 and Money in goes up K40.
-    - Credits tab: staff cards appear; tap one -> customers below; tap a customer -> items.
-  git add -A && git commit -m "credit held back from profit + staff credit cards" && git push   (or your usual wrangler deploy)
-
-STEP 3  On the shop devices
-  Tap Update on the "New version ready" banner when no sale is in progress.
-  Do NOT clear browser data and do NOT uninstall the app.
-
-IF SOMETHING GOES WRONG: git revert HEAD. Data is unaffected either way.
+    - Open the app as staff, make a sale -> sidebar bottom-left should say "Shift: [amount]"
+      and match today's sales so far.
+    - Let it sit (or change your system clock forward) past 24 hours without closing the shift
+      -> the figure should keep growing, not drop to a rolling last-24h amount.
+    - Tap Close Shift -> figure goes back to K0 for the new shift.
+  git add -A && git commit -m "sidebar shift total no longer a rolling 24h window" && git push   (or your usual wrangler deploy)
