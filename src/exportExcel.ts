@@ -107,6 +107,7 @@ export async function downloadExcel(o: Opts) {
         cash: r2(c.cash), mobile: r2(c.mobile), card: r2(c.card), bar: r2(c.barSales), wholesale: r2(c.retailSales), refunds: r2(c.refundTotal),
         expenses: r2(expByShift.get(`${c.deviceId}:${c.openedAt}`) || 0), float: r2(c.cashFloat), expected: r2(c.cashExpected),
         counted: c.cashCounted ?? null, variance: c.cashVariance ?? null, shrinkUnits: c.shrinkageUnits || 0, shrinkValue: r2(c.shrinkageValue),
+        mobileExpected: c.mobileExpected ?? null, mobileCounted: c.mobileCounted ?? null, mobileVariance: c.mobileVariance ?? null,
       });
     });
 
@@ -267,6 +268,7 @@ export async function downloadExcel(o: Opts) {
     { h: `Wholesale sales (${K})`, k: 'wholesale', w: 14, f: MONEY }, { h: `Refunds (${K})`, k: 'refunds', w: 12, f: MONEY }, { h: `Expenses (${K})`, k: 'expenses', w: 13, f: MONEY },
     { h: `Cash at start (${K})`, k: 'float', w: 13, f: MONEY }, { h: `Cash expected (${K})`, k: 'expected', w: 14, f: MONEY }, { h: `Cash counted (${K})`, k: 'counted', w: 14, f: MONEY },
     { h: `Extra / missing (${K})`, k: 'variance', w: 14, f: MONEY }, { h: 'Lost stock (units)', k: 'shrinkUnits', w: 10 }, { h: `Lost stock value (${K})`, k: 'shrinkValue', w: 14, f: MONEY },
+    { h: `Mobile money expected (${K})`, k: 'mobileExpected', w: 16, f: MONEY }, { h: `Mobile money counted (${K})`, k: 'mobileCounted', w: 16, f: MONEY }, { h: `Mobile extra / missing (${K})`, k: 'mobileVariance', w: 16, f: MONEY },
   ], shifts);
   void wsSh;
 

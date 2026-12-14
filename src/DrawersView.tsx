@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Wallet, Check, X, ChevronDown, ChevronRight, AlertCircle, Lock, Unlock, Minus, Ban, Package } from 'lucide-react';
-import { buildStaffRecords, OpenDrawer, STAFF_SEE_RESULT, Verdict, verdictOf, DayRow, Figures, expectedCash, dayKey } from './drawers';
+import { buildStaffRecords, OpenDrawer, STAFF_SEE_RESULT, Verdict, verdictOf, DayRow, Figures, expectedCash, expectedMobile, dayKey } from './drawers';
 
 /**
  * Staff cash drawers.
@@ -32,21 +32,22 @@ export function VerdictBadge({ verdict, variance, money, compact }: { verdict: V
 
 export default function DrawersView({
   isOwner, user, staffList, openDrawers, drawers, sales, refunds = [], creditPayments = [], creditOwed = 0, myOpen, figuresFor, canOpen,
-  stockBuys, stockLog, onStockBuy, onVoid, onOpen, onClose, money, fmtDateTime, currency,
+  stockBuys, stockLog, onStockBuy, onVoid, startCash, onOpen, onClose, money, fmtDateTime, currency,
 }: {
   isOwner: boolean; user: { id: string; name: string }; staffList: { id: string; name: string; role?: string }[];
   openDrawers: Record<string, OpenDrawer>; drawers: any[]; sales: any[]; refunds?: any[]; creditPayments?: any[]; creditOwed?: number; myOpen: OpenDrawer | null;
   figuresFor: (d: OpenDrawer) => Figures; canOpen: boolean;
   stockBuys: any[]; stockLog: any[]; onStockBuy: (f: { amount: number; supplier: string; note: string }) => void; onVoid: (e: any) => void;
-  onOpen: (float: number) => void; onClose: (counted: number, d: OpenDrawer) => void;
+  startCash?: number; onOpen: () => void; onClose: (counted: number, d: OpenDrawer, mobileCounted?: number | null) => void;
   money: (n: any) => string; fmtDateTime: (ts: number) => string; currency: string;
 }) {
   const [period, setPeriod] = useState<Period>('7d');
-  const [floatText, setFloatText] = useState('');
   const [countText, setCountText] = useState('');
+  const [mobileText, setMobileText] = useState('');
   const [error, setError] = useState('');
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [ownerCounts, setOwnerCounts] = useState<Record<string, string>>({});
+  const [ownerMobile, setOwnerMobile] = useState<Record<string, string>>({});
   const [justClosed, setJustClosed] = useState(false);
   const [buy, setBuy] = useState({ amount: '', supplier: '', note: '' });
 
@@ -79,36 +80,34 @@ export default function DrawersView({
     const f = myOpen ? figuresFor(myOpen) : null;
     const submitOpen = (e: React.FormEvent) => {
       e.preventDefault();
-      const v = floatText.trim() === '' ? 0 : parseFloat(floatText);
-      if (!isFinite(v) || v < 0) { setError('Type the cash you were given to start. Use 0 if you were given none.'); return; }
-      setError(''); setJustClosed(false); onOpen(v); setFloatText('');
+      setError(''); setJustClosed(false); onOpen();
     };
     const submitClose = (e: React.FormEvent) => {
       e.preventDefault();
       const v = parseFloat(countText);
       if (countText.trim() === '' || !isFinite(v) || v < 0) { setError('Count ALL the cash in your drawer and type the total.'); return; }
-      if (!window.confirm(`Hand in your drawer with ${money(v)} counted?\n\nYou cannot change this afterwards.`)) return;
-      setError(''); onClose(v, myOpen!); setCountText(''); setJustClosed(true);
+      // Mobile money must be typed when this drawer took or paid any; with no mobile money activity it can be left empty
+      const hadMobile = ((f?.mobileSales || 0) + (f?.collectedMobile || 0) + (f?.mobileOut || 0)) > 0;
+      const mv = mobileText.trim() === '' ? (hadMobile ? NaN : 0) : parseFloat(mobileText);
+      if (!isFinite(mv) || mv < 0) { setError('Check your mobile money and type the total you received. Type 0 if there was none.'); return; }
+      if (!window.confirm(`Hand in your drawer?\n\nCash counted: ${money(v)}\nMobile money counted: ${money(mv)}\n\nYou cannot change this afterwards.`)) return;
+      setError(''); onClose(v, myOpen!, mv); setCountText(''); setMobileText(''); setJustClosed(true);
     };
     return (
       <div className="flex-1 p-3 sm:p-4 lg:p-6 overflow-y-auto">
         <div className="max-w-3xl mx-auto space-y-6">
           <div>
             <h2 className="text-2xl font-extrabold text-slate-100 flex items-center gap-2"><Wallet className="h-6 w-6 text-amber-400" /> My Drawer</h2>
-            <p className="text-sm text-slate-400">Your own cash. Open it before you sell, count it when you finish.</p>
+            <p className="text-sm text-slate-400">Start your shift with one tap. When you finish, count your cash and mobile money and hand them in.</p>
           </div>
 
           {!myOpen ? (
             <form onSubmit={submitOpen} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-              <h3 className="font-bold text-slate-100 flex items-center gap-2"><Unlock className="h-4 w-4 text-amber-400" /> Open my drawer</h3>
+              <h3 className="font-bold text-slate-100 flex items-center gap-2"><Unlock className="h-4 w-4 text-amber-400" /> Start my shift</h3>
               {justClosed && <p className="text-sm text-emerald-400 flex items-center gap-1.5"><Check className="h-4 w-4" /> Your drawer was handed in. The owner will check it.</p>}
-              <div>
-                <label className="text-xs font-bold text-slate-400">Cash you were given to start ({currency})</label>
-                <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="0.00" value={floatText} onChange={e => setFloatText(e.target.value)} className={input + ' text-xl font-mono font-bold'} />
-                <p className="text-[11px] text-slate-500 mt-1">The change money in the drawer when you start. Leave it empty if the drawer started with nothing.</p>
-              </div>
+              <p className="text-sm text-slate-400">Nothing to type. Your drawer starts with the cash left from the last handover{startCash ? <> (<b className="font-mono text-slate-200">{money(startCash)}</b>)</> : null}. Tell the owner if it does not look right.</p>
               {error && <p className="text-xs text-rose-400 flex items-center gap-1.5"><AlertCircle className="h-3.5 w-3.5" /> {error}</p>}
-              <button disabled={!canOpen} className="px-6 py-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm rounded-2xl">Open drawer and start selling</button>
+              <button disabled={!canOpen} className="px-6 py-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm rounded-2xl">Start shift and start selling</button>
             </form>
           ) : (
             <form onSubmit={submitClose} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
@@ -117,10 +116,22 @@ export default function DrawersView({
                 <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">Open since {fmtDateTime(myOpen.openedAt)}</span>
               </div>
               <p className="text-sm text-slate-400">{f?.salesCount || 0} sale{f?.salesCount === 1 ? '' : 's'} on your drawer so far. Count only the CASH (not mobile money or card), then type the total. Cash you collected from credit customers is part of your drawer.</p>
-              {(f?.creditCount || 0) > 0 && <p className="text-xs text-slate-500">Credit you gave on this drawer: {f?.creditCount} sale{f?.creditCount === 1 ? '' : 's'}, {money(f?.creditTotal || 0)}. No cash comes in for credit sales until the customer pays.</p>}
-              <div>
-                <label className="text-xs font-bold text-slate-400">Cash counted in my drawer ({currency})</label>
-                <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Count it, then type it" value={countText} onChange={e => setCountText(e.target.value)} className={input + ' text-xl font-mono font-bold'} />
+              {((f?.creditCount || 0) > 0 || (f?.expenseCount || 0) > 0) && (
+                <div className="text-xs text-slate-500 space-y-0.5">
+                  {(f?.creditCount || 0) > 0 && <p>Credit you gave on this drawer: <b className="text-sky-300">{f?.creditCount} sale{f?.creditCount === 1 ? '' : 's'}, {money(f?.creditTotal || 0)}</b>. No money comes in for credit sales until the customer pays.</p>}
+                  {(f?.expenseCount || 0) > 0 && <p>Expenses you recorded: <b className="text-slate-300">{f?.expenseCount} · {money(f?.expenseTotal || 0)}</b></p>}
+                </div>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                <div>
+                  <label className="text-xs font-bold text-slate-400">Cash counted in my drawer ({currency})</label>
+                  <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Count it, then type it" value={countText} onChange={e => setCountText(e.target.value)} className={input + ' text-xl font-mono font-bold'} />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-400">Mobile money counted ({currency})</label>
+                  <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Check it, then type it" value={mobileText} onChange={e => setMobileText(e.target.value)} className={input + ' text-xl font-mono font-bold'} />
+                  <p className="text-[11px] text-slate-500 mt-1">Total mobile money you received on your shift. Type 0 if none.</p>
+                </div>
               </div>
               {error && <p className="text-xs text-rose-400 flex items-center gap-1.5"><AlertCircle className="h-3.5 w-3.5" /> {error}</p>}
               <button className="px-6 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm rounded-2xl">Hand in my drawer{countText && isFinite(parseFloat(countText)) ? ` · ${money(parseFloat(countText))}` : ''}</button>
@@ -200,7 +211,10 @@ export default function DrawersView({
     const v = parseFloat(ownerCounts[d.staffId] || '');
     if (!isFinite(v) || v < 0) { setError(`Type the cash counted for ${d.staffName}.`); return; }
     if (!window.confirm(`Close ${d.staffName}'s drawer with ${money(v)} counted?\n\nIt will be recorded as closed by you.`)) return;
-    setError(''); onClose(v, d); setOwnerCounts(p => ({ ...p, [d.staffId]: '' }));
+    const mt = (ownerMobile[d.staffId] || '').trim();
+    const mv = mt === '' ? null : parseFloat(mt);
+    if (mv !== null && (!isFinite(mv) || mv < 0)) { setError(`Mobile money counted for ${d.staffName} is not a valid amount.`); return; }
+    setError(''); onClose(v, d, mv); setOwnerCounts(p => ({ ...p, [d.staffId]: '' })); setOwnerMobile(p => ({ ...p, [d.staffId]: '' }));
   };
 
   const rowView = (x: DayRow) => (
@@ -223,6 +237,8 @@ export default function DrawersView({
           {!x.noCount && x.tillExpenses > 0 && <span>Expenses paid <b className="font-mono text-slate-200">{money(x.tillExpenses)}</b></span>}
           {!x.noCount && <span>Should have <b className="font-mono text-slate-200">{money(x.expected)}</b></span>}
           {!x.noCount && <span>Counted <b className="font-mono text-slate-200">{money(x.counted)}</b></span>}
+          {!x.noCount && x.mobileCounted != null && <span>Mobile should have <b className="font-mono text-slate-200">{money(x.mobileExpected || 0)}</b></span>}
+          {!x.noCount && x.mobileCounted != null && <span>Mobile counted <b className={`font-mono ${x.mobileVariance === 0 ? 'text-emerald-400' : x.mobileVariance && x.mobileVariance < 0 ? 'text-rose-400' : 'text-amber-400'}`}>{money(x.mobileCounted)}</b></span>}
         </div>
       )}
       {!x.open && (
@@ -285,12 +301,15 @@ export default function DrawersView({
                   <div>
                     <p className="font-bold text-slate-200 text-sm">{d.staffName}</p>
                     <p className="text-slate-500">Open since {fmtDateTime(d.openedAt)} · {f.salesCount} sale{f.salesCount === 1 ? '' : 's'} · started with {money(d.float)}</p>
-                    <p className="text-slate-400">Should have <b className="font-mono text-slate-200">{money(exp)}</b> so far</p>
+                    <p className="text-slate-400">Should have <b className="font-mono text-slate-200">{money(exp)}</b> cash · <b className="font-mono text-slate-200">{money(expectedMobile(f))}</b> mobile money so far</p>
                     <p className="text-slate-500">Cash {money(f.cashSales)} · Mobile money {money(f.mobileSales || 0)}{(f.cardSales || 0) > 0 ? ` · Card ${money(f.cardSales || 0)}` : ''} · <span className="text-sky-300">Credit {f.creditCount || 0} · {money(f.creditTotal || 0)}</span>{(f.collectedCash || 0) > 0 ? ` · cash collected from credit ${money(f.collectedCash || 0)}` : ''}</p>
                   </div>
                   <div className="flex items-end gap-2">
-                    <input type="number" min="0" step="0.01" inputMode="decimal" placeholder={`Counted (${currency})`} value={ownerCounts[d.staffId] || ''}
+                    <input type="number" min="0" step="0.01" inputMode="decimal" placeholder={`Cash counted (${currency})`} value={ownerCounts[d.staffId] || ''}
                       onChange={e => setOwnerCounts(p => ({ ...p, [d.staffId]: e.target.value }))}
+                      className="w-40 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-500" />
+                    <input type="number" min="0" step="0.01" inputMode="decimal" placeholder={`Mobile (${currency}) optional`} value={ownerMobile[d.staffId] || ''}
+                      onChange={e => setOwnerMobile(p => ({ ...p, [d.staffId]: e.target.value }))}
                       className="w-40 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-500" />
                     <button onClick={() => ownerClose(d)} className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl border border-slate-700">Close drawer</button>
                   </div>

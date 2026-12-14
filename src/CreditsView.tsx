@@ -5,8 +5,8 @@ import { CreditCustomer, CreditPolicy, CustLedger, SaleRow, payLabel, r2, credit
 /**
  * Credits: customers who take goods now and pay later.
  *  - Owner: approves customers, sets each customer's limit, blocks / unblocks, sets the credit rules, cancels a wrong payment.
- *  - Staff: see who owes what (to check a limit at the till), add a customer only if the owner allows it, and RECEIVE PAYMENT
- *    (cash goes into their own drawer, so the drawer still balances).
+ *  - Staff: see who owes what (to check a limit at the till) and add a customer only if the owner allows it. Staff do NOT record
+ *    payments: a customer pays the owner (or hands money to staff who give it to the owner) and the owner records it here, in part or in full.
  */
 type Props = {
   isOwner: boolean; user: { id: string; name: string };
@@ -17,6 +17,7 @@ type Props = {
   onReceive: (p: { customer: CreditCustomer; amount: number; method: string; note: string }) => string;
   onVoid: (payment: any) => void;
   creditSales?: any[]; shiftDrawers?: any[]; typeOf?: (productId: string) => string; // owner: credit by staff shift
+  people?: { id: string; name: string; role?: string }[]; closedShifts?: any[]; currentShiftStart?: number; // owner: pick a person, see the date of each shift
   money: (n: any) => string; fmtDateTime: (ts: number) => string; currency: string; newId: () => string;
 };
 
@@ -33,6 +34,8 @@ export default function CreditsView(p: Props) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [payFor, setPayFor] = useState<string | null>(null);
   const [pay, setPay] = useState({ amount: '', method: 'cash', note: '' });
+  const [payKind, setPayKind] = useState<'partial' | 'full'>('partial');
+  const [selPerson, setSelPerson] = useState('');
   const [add, setAdd] = useState({ name: '', phone: '', limit: '' });
   const [showAdd, setShowAdd] = useState(false);
   const [limitEdit, setLimitEdit] = useState<Record<string, string>>({});
@@ -54,15 +57,36 @@ export default function CreditsView(p: Props) {
   }, [ledger, isOwner, user.id, user.name]);
   const activeStaffKey = openStaff ?? (!isOwner ? staffCards[0]?.key ?? '' : '');
   const activeStaff = staffCards.find(x => x.key === activeStaffKey) || null;
+  // owner: everyone who can give credit (all accounts, owner included) plus anyone who appears on a credit sale
+  const personOptions = useMemo(() => {
+    if (!isOwner) return [] as { key: string; name: string; label: string }[];
+    const out = new Map<string, { key: string; name: string; label: string }>();
+    const add = (key: string, name: string, role?: string) => { if (key && !out.has(key)) out.set(key, { key, name, label: `${name}${role === 'owner' ? ' (Owner)' : ''}` }); };
+    (p.people || []).forEach(x => add(x.id, x.name, x.role));
+    add(user.id, user.name, 'owner');
+    creditByStaff(ledger).forEach(x => { if (![...out.values()].some(o => o.key === x.key || o.name === x.name)) add(x.key, x.name); });
+    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isOwner, p.people, ledger, user.id, user.name]);
+  const selOption = personOptions.find(o => o.key === selPerson) || null;
+  const selCard = selOption ? creditByStaff(ledger).find(x => x.key === selOption.key || x.name === selOption.name) || null : null;
   const itemsText = (s: any) => (s.items || []).map((i: any) => `${p.typeOf ? p.typeOf(i.productId) + ': ' : ''}${i.qty} × ${[i.name, i.variant].filter(Boolean).join(' ')}${i.pack && i.pack !== 'single' ? ' (' + (i.packUnit || i.pack) + ')' : ''} = ${money((i.price || 0) * (i.qty || 0))}`).join('  ·  ');
   const saleStatus = (r: SaleRow) => r.open <= 0.005 ? { t: 'Paid', tone: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' }
     : r.overdue ? { t: 'Overdue', tone: 'text-rose-400 bg-rose-500/10 border-rose-500/30' }
     : r.paid > 0 ? { t: 'Part paid', tone: 'text-amber-400 bg-amber-500/10 border-amber-500/30' }
     : { t: 'Unpaid', tone: 'text-sky-300 bg-sky-500/10 border-sky-500/30' };
-  const saleLine = (r: SaleRow) => (
+  const dateLong = (ts: number) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const hm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // which shift a credit sale was made in (closed shifts first, then the shift that is open now)
+  const shiftOf = (s: any) => {
+    const sh = (p.closedShifts || []).find((c: any) => s.ts >= c.openedAt && s.ts <= c.closedAt && (!c.deviceId || !s.deviceId || c.deviceId === s.deviceId));
+    if (sh) return `Shift of ${dateLong(sh.openedAt)} · ${hm(sh.openedAt)}–${hm(sh.closedAt)}`;
+    if (p.currentShiftStart && s.ts >= p.currentShiftStart) return `Current shift · ${dateLong(p.currentShiftStart)}`;
+    return `Day of ${dateLong(s.ts)}`;
+  };
+  const saleLine = (r: SaleRow, withShift = false) => (
     <div key={r.sale.id} className="border-t border-slate-800 pt-1.5 text-slate-400">
       <div className="flex flex-wrap justify-between gap-2">
-        <span>#{r.sale.txId} · {fmtDateTime(r.sale.ts)} · {r.sale.cashier}{r.sale.credit?.dueDate ? ` · due ${r.sale.credit.dueDate}` : ''}{r.sale.credit?.note ? ` · ${r.sale.credit.note}` : ''}</span>
+        <span>{withShift && <b className="text-amber-400">{shiftOf(r.sale)} · </b>}#{r.sale.txId} · {fmtDateTime(r.sale.ts)} · {r.sale.cashier}{r.sale.credit?.dueDate ? ` · due ${r.sale.credit.dueDate}` : ''}{r.sale.credit?.note ? ` · ${r.sale.credit.note}` : ''}</span>
         <span className="flex items-center gap-2">
           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${saleStatus(r).tone}`}>{saleStatus(r).t}</span>
           <span className="font-mono text-slate-200">{money(r.sale.total)}</span>
@@ -88,7 +112,7 @@ export default function CreditsView(p: Props) {
   }, [customers, ledger, q, onlyOwing]);
   const outstanding = r2([...ledger.values()].reduce((a, l) => a + l.balance, 0));
   const owing = [...ledger.values()].filter(l => l.balance > 0.005).length;
-  const overdueTotal = r2([...ledger.values()].reduce((a, l) => a + l.overdueAmount, 0));
+  const paymentCount = [...ledger.values()].reduce((a, l) => a + l.payments.length, 0);
   const takenTotal = r2([...ledger.values()].reduce((a, l) => a + l.billed, 0));       // every credit sale ever made
   const paidTotal = r2([...ledger.values()].reduce((a, l) => a + l.paid, 0));          // every payment received
 
@@ -113,11 +137,11 @@ export default function CreditsView(p: Props) {
 
   const submitPay = (e: React.FormEvent, c: CreditCustomer, balance: number) => {
     e.preventDefault();
-    const amount = parseFloat(pay.amount);
+    if (!isOwner || !canTakeCash) { setMsg('Only the owner records payments. Hand the money to the owner.'); return; }
+    const amount = payKind === 'full' ? r2(balance) : parseFloat(pay.amount);
     if (!(amount > 0)) { setMsg('Type the amount received.'); return; }
     if (amount > balance + 0.005) { setMsg(`${c.name} only owes ${money(balance)}.`); return; }
-    if (pay.method === 'cash' && !canTakeCash) { setMsg('Open your drawer first (My Drawer). Cash you receive is counted in your drawer.'); return; }
-    if (!window.confirm(`Receive ${money(amount)} by ${payLabel(pay.method)} from ${c.name}?\n\nAfter this they will owe ${money(Math.max(0, r2(balance - amount)))}.`)) return;
+    if (!window.confirm(`${amount >= balance - 0.005 ? 'Full payment' : 'Part payment'}: receive ${money(amount)} by ${payLabel(pay.method)} from ${c.name}?\n\nAfter this they will owe ${money(Math.max(0, r2(balance - amount)))}.`)) return;
     const err = p.onReceive({ customer: c, amount, method: pay.method, note: pay.note.trim() });
     if (err) { setMsg(err); return; }
     setPay({ amount: '', method: 'cash', note: '' }); setPayFor(null); setMsg('');
@@ -138,10 +162,10 @@ export default function CreditsView(p: Props) {
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
           {kpi('Total owed to you', money(outstanding), outstanding > 0 ? 'text-amber-400' : 'text-slate-100', `${owing} customer${owing === 1 ? '' : 's'} owing`)}
-          {kpi('Overdue', money(overdueTotal), overdueTotal > 0 ? 'text-rose-400' : 'text-emerald-400', 'Past the due date')}
-          {kpi('Total credit given (all time)', money(takenTotal), 'text-slate-100', `${money(paidTotal)} paid back so far`)}
+          {kpi('Credit paid so far', money(paidTotal), 'text-emerald-400', `${paymentCount} payment${paymentCount === 1 ? '' : 's'} received`)}
+          {kpi('Total credit given (all time)', money(takenTotal), 'text-slate-100', `${money(outstanding)} still owed`)}
           {kpi(isOwner ? 'Credit given this shift' : 'My credit this shift', money(given.total), 'text-slate-100', `${given.count} credit sale${given.count === 1 ? '' : 's'}`)}
-          {kpi(isOwner ? 'Collected this shift' : 'I collected this shift', money(collected.total), 'text-emerald-400', `cash ${money(collected.cash)} · mobile ${money(collected.mobile)}${collected.card ? ` · card ${money(collected.card)}` : ''}`)}
+          {kpi('Paid back this shift', money(collected.total), 'text-emerald-400', `cash ${money(collected.cash)} · mobile ${money(collected.mobile)}${collected.card ? ` · card ${money(collected.card)}` : ''}`)}
         </div>
 
         {msg && <p className="text-xs text-rose-400 flex items-center gap-1.5"><AlertCircle className="h-3.5 w-3.5" /> {msg}</p>}
@@ -229,7 +253,7 @@ export default function CreditsView(p: Props) {
                           </span>
                           <span className="text-slate-400">Took <b className="text-slate-100 font-mono">{money(c.taken)}</b> · Paid <b className="text-emerald-400 font-mono">{money(c.paid)}</b> · Owes <b className={`font-mono ${c.owes > 0.005 ? 'text-amber-400' : 'text-slate-400'}`}>{money(c.owes)}</b></span>
                         </button>
-                        {co && <div className="px-3 pb-3 space-y-1.5">{c.rows.map(saleLine)}</div>}
+                        {co && <div className="px-3 pb-3 space-y-1.5">{c.rows.map(r => saleLine(r))}</div>}
                       </div>
                     );
                   })}
@@ -239,6 +263,48 @@ export default function CreditsView(p: Props) {
             </>
           )}
         </div>
+
+        {/* PICK A PERSON (owner): choose a staff member or the owner's own account to see all the credit they gave, with each shift's date */}
+        {isOwner && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="font-bold text-slate-100 flex items-center gap-2"><Users className="h-4 w-4 text-amber-400" /> Credit by person</h3>
+              <select value={selPerson} onChange={e => { setSelPerson(e.target.value); setOpenStaffCust(null); }} className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-amber-500 min-w-[240px]">
+                <option value="">Choose a staff member or an owner account…</option>
+                {personOptions.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+              </select>
+            </div>
+            {!selOption ? <p className="text-xs text-slate-500">Choose someone to see every customer they gave credit to, what each customer still owes, and the date of the shift each sale was made in.</p>
+              : !selCard ? <p className="text-xs text-slate-500">{selOption.name} has not given any credit yet.</p> : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+                  {[['Credit given', money(selCard.given), 'text-slate-100'], ['Refunded', money(selCard.refunded), 'text-slate-300'], ['Paid back', money(selCard.paid), 'text-emerald-400'], ['Still owed', money(selCard.owed), selCard.owed > 0.005 ? 'text-amber-400' : 'text-slate-400'], ['Customers · sales', `${selCard.customers.length} · ${selCard.count}`, 'text-slate-100']].map(([lb, v, tone]) => (
+                    <div key={lb} className="bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2"><p className="text-[10px] uppercase font-bold text-slate-500">{lb}</p><p className={`font-mono font-extrabold text-sm whitespace-nowrap ${tone}`}>{v}</p></div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  {selCard.customers.map(c => {
+                    const ck = `sel|${selCard.key}|${c.id}`;
+                    const co = openStaffCust === ck;
+                    return (
+                      <div key={ck} className="bg-slate-950/60 border border-slate-800 rounded-xl text-xs">
+                        <button onClick={() => setOpenStaffCust(co ? null : ck)} className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-left">
+                          <span className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
+                            {co ? <ChevronDown className="h-4 w-4 text-slate-500" /> : <ChevronRight className="h-4 w-4 text-slate-500" />}
+                            {c.name}{c.phone ? <span className="text-slate-500 font-normal text-xs"> · {c.phone}</span> : null}
+                          </span>
+                          <span className="text-slate-400">Took <b className="text-slate-100 font-mono">{money(c.taken)}</b> · Paid <b className="text-emerald-400 font-mono">{money(c.paid)}</b> · Owes <b className={`font-mono ${c.owes > 0.005 ? 'text-amber-400' : 'text-slate-400'}`}>{money(c.owes)}</b></span>
+                        </button>
+                        {co && <div className="px-3 pb-3 space-y-1.5">{c.rows.map(r => saleLine(r, true))}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-600">Each sale shows the shift it was made in. A customer's payments are matched to their oldest unpaid sale first.</p>
+              </>
+            )}
+          </div>
+        )}
 
         {isOwner && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
@@ -324,7 +390,7 @@ export default function CreditsView(p: Props) {
                       <div className="flex items-center gap-2 min-w-0">
                         {isOpen ? <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" /> : <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />}
                         <div className="min-w-0">
-                          <p className="font-bold text-slate-100 text-sm truncate">{c.name}{c.addedByStaff && <span className="ml-2 text-[10px] font-bold text-slate-500">added by {c.createdBy}</span>}</p>
+                          <p className="font-bold text-slate-100 text-sm truncate">{c.name}{c.typedAtTill ? <span className="ml-2 text-[10px] font-bold text-sky-300">typed at till by {c.createdBy}</span> : c.addedByStaff && <span className="ml-2 text-[10px] font-bold text-slate-500">added by {c.createdBy}</span>}</p>
                           <p className="text-[11px] text-slate-500">{c.phone || 'no phone'} · limit {c.limit === null ? 'none' : money(c.limit)}{room !== null && !c.blocked ? ` · can still take ${money(room)}` : ''}</p>
                           <p className="text-[11px] text-slate-400">Took {money(L?.billed || 0)} in total · paid back {money(L?.paid || 0)}{(L?.refunded || 0) > 0.005 ? ` · refunded ${money(L?.refunded || 0)}` : ''}</p>
                         </div>
@@ -339,26 +405,32 @@ export default function CreditsView(p: Props) {
                       <div className="border-t border-slate-800 p-3 space-y-3 text-xs">
                         {payFor === c.id ? (
                           <form onSubmit={e => submitPay(e, c, bal)} className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
-                            <p className="font-bold text-slate-200 text-sm">Receive payment from {c.name} <span className="font-normal text-slate-500">· owes {money(bal)}</span></p>
+                            <p className="font-bold text-slate-200 text-sm">{payKind === 'full' ? 'Full payment' : 'Part payment'} from {c.name} <span className="font-normal text-slate-500">· owes {money(bal)}</span></p>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
                               <div><label className="text-[11px] font-bold text-slate-400">Amount received ({currency})</label>
-                                <input className={input + ' font-mono font-bold'} type="number" min="0" step="0.01" inputMode="decimal" value={pay.amount} onChange={e => setPay({ ...pay, amount: e.target.value })} /></div>
+                                <input className={input + ' font-mono font-bold disabled:opacity-60'} type="number" min="0" step="0.01" inputMode="decimal" disabled={payKind === 'full'} value={payKind === 'full' ? String(bal) : pay.amount} onChange={e => setPay({ ...pay, amount: e.target.value })} />
+                                {payKind === 'partial' && pay.amount !== '' && parseFloat(pay.amount) > 0 && parseFloat(pay.amount) <= bal + 0.005 && <p className="text-[11px] text-slate-500 mt-1">They will owe {money(Math.max(0, r2(bal - parseFloat(pay.amount))))} after this.</p>}</div>
                               <div><label className="text-[11px] font-bold text-slate-400">Paid by</label>
                                 <select className={input} value={pay.method} onChange={e => setPay({ ...pay, method: e.target.value })}>
-                                  <option value="cash">Cash (goes in my drawer)</option><option value="mobile">Mobile money</option><option value="card">Card</option>
+                                  <option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option>
                                 </select></div>
                               <div><label className="text-[11px] font-bold text-slate-400">Note (optional)</label>
                                 <input className={input} value={pay.note} onChange={e => setPay({ ...pay, note: e.target.value })} placeholder="e.g. paid part" /></div>
                             </div>
                             <div className="flex flex-wrap gap-2">
-                              <button type="button" onClick={() => setPay({ ...pay, amount: String(bal) })} className="px-3 py-1.5 bg-slate-800 text-slate-200 font-bold rounded-lg border border-slate-700">Pay everything ({money(bal)})</button>
-                              <button className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-lg flex items-center gap-1.5"><Check className="h-3.5 w-3.5" /> Receive payment</button>
+                              <button type="button" onClick={() => setPayKind(payKind === 'full' ? 'partial' : 'full')} className="px-3 py-1.5 bg-slate-800 text-slate-200 font-bold rounded-lg border border-slate-700">{payKind === 'full' ? 'Switch to part payment' : `Pay everything instead (${money(bal)})`}</button>
+                              <button className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-lg flex items-center gap-1.5"><Check className="h-3.5 w-3.5" /> Record {payKind === 'full' ? 'full' : 'part'} payment</button>
                               <button type="button" onClick={() => setPayFor(null)} className="px-4 py-1.5 bg-slate-800 text-slate-300 font-bold rounded-lg border border-slate-700">Cancel</button>
                             </div>
                           </form>
                         ) : (
                           <div className="flex flex-wrap gap-2">
-                            {bal > 0.005 && <button onClick={() => { setPayFor(c.id); setPay({ amount: '', method: 'cash', note: '' }); setMsg(''); }} className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-lg">Receive payment</button>}
+                            {isOwner && bal > 0.005 && <>
+                              <button onClick={() => { setPayFor(c.id); setPayKind('partial'); setPay({ amount: '', method: 'cash', note: '' }); setMsg(''); }} className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold rounded-lg">Part payment</button>
+                              <button onClick={() => { setPayFor(c.id); setPayKind('full'); setPay({ amount: '', method: 'cash', note: '' }); setMsg(''); }} className="px-4 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-extrabold rounded-lg border border-emerald-500/40">Full payment ({money(bal)})</button>
+                            </>}
+                            {!isOwner && bal > 0.005 && <p className="text-slate-500 self-center">When {c.name} pays, hand the money to the owner. The owner records the payment.</p>}
+                            {isOwner && c.typedAtTill && <button onClick={() => p.onSaveCustomer({ ...c, typedAtTill: false })} className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg border border-slate-700">Save as regular customer</button>}
                             {isOwner && (
                               <>
                                 <div className="flex items-center gap-1.5">
@@ -383,7 +455,7 @@ export default function CreditsView(p: Props) {
                           <p className="font-bold uppercase text-slate-500 mb-1">All credit taken ({L?.rows.length || 0} sale{(L?.rows.length || 0) === 1 ? '' : 's'}, newest first)</p>
                           {!L || L.rows.length === 0 ? <p className="text-slate-500">Nothing taken on credit yet.</p> : (
                             <div className="space-y-1.5">
-                              {[...L.rows].reverse().slice(0, showAllSalesFor === c.id ? undefined : 10).map(saleLine)}
+                              {[...L.rows].reverse().slice(0, showAllSalesFor === c.id ? undefined : 10).map(r => saleLine(r))}
                               {L.rows.length > 10 && <button onClick={() => setShowAllSalesFor(showAllSalesFor === c.id ? null : c.id)} className="text-amber-400 underline">{showAllSalesFor === c.id ? 'Show fewer' : `Show all ${L.rows.length} sales`}</button>}
                             </div>
                           )}

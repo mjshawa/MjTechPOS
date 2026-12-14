@@ -1,38 +1,54 @@
-UPDATE: Sidebar money figure now tied to the shift, not a rolling clock
-========================================================================
-This folder holds ONLY the file that changed. Copy it over your bar-pos-app folder (same path).
-No SQL / Supabase change. No new table. No stored data is changed. Safe to deploy while in production.
+UPDATE: Sales & Profit now resets to "This month" by default + Calendar search
+===============================================================================
+This folder holds ONLY the files that changed. Copy them over your bar-pos-app folder (same paths).
+No SQL / Supabase change. No new table. No stored data is changed or deleted. Safe to deploy while in production.
 
-FILES TO REPLACE (1)
+FILES TO REPLACE (2)
   src/App.tsx
+  src/CalendarView.tsx
 
 WHAT CHANGED
-  The bottom-left sidebar figure used to be a rolling 24-hour total: it looked back exactly 24
-  hours from the current time, so on a long shift it could quietly drop early sales even though
-  the shift was still open.
 
-  It is now simply "Shift: [total]" — everything sold since the shift was opened, net of refunds.
-  It only goes back to zero when staff actually tap Close Shift. There is no midnight cutoff and
-  no 24-hour rolling window involved in this figure anymore.
+1) SALES & PROFIT NOW HAS ITS OWN MONTH
+   The Sales & Profit page used to open on "Last 7 days". It now opens on a new "This month"
+   view by default: every number (Sales made, Money in, Profit, the by-day table, the chart,
+   everything) is worked out from the 1st of the current calendar month onward.
+   On the 1st of a new month, this view is simply empty again and starts counting from zero —
+   automatically, because it is always "from the 1st of THIS month", whatever month it is.
 
-  (The separate "Last 24 hours" figure on the owner's Sales & Profit page is untouched — that one
-  is explicitly labelled as a rolling 24h number and still works exactly as before.)
+   IMPORTANT: no sales, shifts, expenses or any other data is ever deleted. Every past month is
+   still fully there — tap "All" on the same page to see everything ever recorded, or open
+   Calendar (see below) to look at any specific past month or year.
 
-  Note: this only changes what the sidebar DISPLAYS. The shift itself was already only ever closed
-  by staff tapping Close Shift — there was no automatic close-at-midnight in the code to begin with.
+   A new "This month" button was added next to Today / 7 days / 30 days / All (both places that
+   row of buttons appears on the page).
+
+2) CALENDAR: SEARCH FOR A MONTH OR YEAR
+   The Calendar page now has a search box (top right, next to the day/month/year switch).
+   Type things like:
+     - "March 2026"   or   "2026 March"   or just   "march"  (assumes this year)
+     - "2026"                      -> jumps straight to that year's overview
+     - "2026-03"  or  "03/2026"    -> jumps to that month
+     - "15 March 2026"  or  "15/03/2026"  or  "2026-03-15"   -> jumps to that exact day
+   Press Enter (or the on-screen keyboard's "Go"/search key) to jump. If it's not understood,
+   a short message explains the formats it accepts. This is in addition to the existing
+   left/right arrows and day/month/year tabs — nothing about those changed.
 
 STEP 0  Safety
   cd bar-pos-app
-  git add -A && git commit -m "backup before shift-sidebar update"
+  git add -A && git commit -m "backup before monthly-reset + calendar search update"
 
-STEP 1  Copy src/App.tsx over your bar-pos-app/src/App.tsx (say Yes to replace).
+STEP 1  Copy the 2 files in src/ over your bar-pos-app/src (say Yes to replace).
 
 STEP 2  Test, then deploy
   npm run build            (must finish with no errors)
   npm run preview
-    - Open the app as staff, make a sale -> sidebar bottom-left should say "Shift: [amount]"
-      and match today's sales so far.
-    - Let it sit (or change your system clock forward) past 24 hours without closing the shift
-      -> the figure should keep growing, not drop to a rolling last-24h amount.
-    - Tap Close Shift -> figure goes back to K0 for the new shift.
-  git add -A && git commit -m "sidebar shift total no longer a rolling 24h window" && git push   (or your usual wrangler deploy)
+    - Open Sales & Profit -> it should open already showing "This month" selected, with figures
+      matching only this month's sales (not all-time).
+    - Tap "All" -> figures should jump up to include older months too (if you have older data).
+    - Open Calendar -> type "2026" in the search box and press Enter -> should jump to the year
+      2026 overview. Type a month name you have data for (e.g. "January 2026") and press Enter
+      -> should jump straight to that month.
+    - Type nonsense (e.g. "hello") and press Enter -> should show the short red hint message,
+      not crash.
+  git add -A && git commit -m "monthly reset for Sales & Profit + calendar search" && git push   (or your usual wrangler deploy)

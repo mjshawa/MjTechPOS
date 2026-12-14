@@ -19,6 +19,7 @@ export type CreditCustomer = {
   limit: number | null;      // most this customer may owe at one time; null = no limit
   blocked: boolean;          // no more credit until the owner unblocks
   createdAt: number; createdBy: string; addedByStaff?: boolean;
+  typedAtTill?: boolean;     // created because a name was typed at the checkout (not saved by the owner as a regular customer)
 };
 export type CreditPolicy = { kind: 'cpol'; staffMayAdd: boolean; defaultLimit: number | null };
 export const DEFAULT_POLICY: CreditPolicy = { kind: 'cpol', staffMayAdd: false, defaultLimit: 100 };

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 
 /**
  * Calendar of end-of-day results. Click a date, a month or a year to see its EOD totals.
@@ -11,11 +11,77 @@ const dayKey = (ts: number) => { const d = new Date(ts); return `${d.getFullYear
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-const blank = () => ({ total: 0, count: 0, cash: 0, mobile: 0, card: 0, barSales: 0, retailSales: 0, shrinkageValue: 0, shrinkageUnits: 0, expenses: 0, tillExpenses: 0, cashVariance: 0, cashCounted: 0, refundTotal: 0, creditHeld: 0, creditCollected: 0, shifts: [] as any[] });
+// month name (full or 3-letter) -> index 0-11, used by the search box below.
+const MONTH_LOOKUP: Record<string, number> = {};
+MONTHS.forEach((m, i) => { MONTH_LOOKUP[m.toLowerCase()] = i; MONTH_LOOKUP[m.slice(0, 3).toLowerCase()] = i; });
+
+/**
+ * Turns free text like "March 2026", "2026-03", "2026", "15 March 2026" or "15/03/2026"
+ * into a calendar jump. Returns null when the text isn't understood.
+ */
+function parseSearch(raw: string, currentYear: number): { mode: Mode; key: string; year: number; month: number } | null {
+  const s = raw.trim().toLowerCase().replace(/,/g, ' ').replace(/\s+/g, ' ');
+  if (!s) return null;
+  const valid = (y: number, m: number, d = 1) => y >= 2000 && y <= 2100 && m >= 0 && m <= 11 && d >= 1 && d <= 31;
+  let m: RegExpMatchArray | null;
+
+  // yyyy-mm-dd
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) {
+    const [, y, mo, d] = m.map(Number) as any[]; const mi = mo - 1;
+    if (valid(y, mi, d)) return { mode: 'day', key: `${y}-${pad(mo)}-${pad(d)}`, year: y, month: mi };
+  }
+  // dd/mm/yyyy or dd-mm-yyyy
+  if ((m = s.match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})$/))) {
+    const [, d, mo, y] = m.map(Number) as any[]; const mi = mo - 1;
+    if (valid(y, mi, d)) return { mode: 'day', key: `${y}-${pad(mo)}-${pad(d)}`, year: y, month: mi };
+  }
+  // "15 march 2026" or "march 15 2026"
+  if ((m = s.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{4})$/)) || (m = s.match(/^([a-z]+)\s+(\d{1,2})\s+(\d{4})$/))) {
+    const parts = m!;
+    const isNameFirst = isNaN(Number(parts[1]));
+    const monthWord = isNameFirst ? parts[1] : parts[2];
+    const day = Number(isNameFirst ? parts[2] : parts[1]);
+    const y = Number(parts[3]);
+    const mi = MONTH_LOOKUP[monthWord];
+    if (mi != null && valid(y, mi, day)) return { mode: 'day', key: `${y}-${pad(mi + 1)}-${pad(day)}`, year: y, month: mi };
+  }
+  // "march 2026" or "2026 march"
+  if ((m = s.match(/^([a-z]+)\s+(\d{4})$/)) || (m = s.match(/^(\d{4})\s+([a-z]+)$/))) {
+    const parts = m!;
+    const yFirst = !isNaN(Number(parts[1]));
+    const y = Number(yFirst ? parts[1] : parts[2]);
+    const monthWord = yFirst ? parts[2] : parts[1];
+    const mi = MONTH_LOOKUP[monthWord];
+    if (mi != null && valid(y, mi)) return { mode: 'month', key: `${y}-${pad(mi + 1)}`, year: y, month: mi };
+  }
+  // "03/2026", "2026-03", "03-2026"
+  if ((m = s.match(/^(\d{1,2})[/\-](\d{4})$/))) {
+    const [, mo, y] = m.map(Number) as any[]; const mi = mo - 1;
+    if (valid(y, mi)) return { mode: 'month', key: `${y}-${pad(mo)}`, year: y, month: mi };
+  }
+  if ((m = s.match(/^(\d{4})-(\d{1,2})$/))) {
+    const [, y, mo] = m.map(Number) as any[]; const mi = mo - 1;
+    if (valid(y, mi)) return { mode: 'month', key: `${y}-${pad(mo)}`, year: y, month: mi };
+  }
+  // just a year: "2026"
+  if ((m = s.match(/^(\d{4})$/))) {
+    const y = Number(m[1]);
+    if (y >= 2000 && y <= 2100) return { mode: 'year', key: String(y), year: y, month: 0 };
+  }
+  // just a month name: "march" -> this year
+  if (MONTH_LOOKUP[s] != null) {
+    const mi = MONTH_LOOKUP[s];
+    return { mode: 'month', key: `${currentYear}-${pad(mi + 1)}`, year: currentYear, month: mi };
+  }
+  return null;
+}
+
+const blank = () => ({ total: 0, count: 0, cash: 0, mobile: 0, card: 0, barSales: 0, retailSales: 0, shrinkageValue: 0, shrinkageUnits: 0, expenses: 0, tillExpenses: 0, cashVariance: 0, cashCounted: 0, mobileVariance: 0, mobileCounted: 0, refundTotal: 0, creditHeld: 0, creditCollected: 0, shifts: [] as any[] });
 const addTo = (a: any, s: any) => {
   a.total += s.total || 0; a.count += s.count || 0; a.cash += s.cash || 0; a.mobile += s.mobile || 0; a.card += s.card || 0;
   a.barSales += s.barSales || 0; a.retailSales += s.retailSales || 0;
   a.refundTotal += s.refundTotal || 0; a.cashVariance += s.cashVariance || 0; a.cashCounted += s.cashVariance != null ? 1 : 0;
+  a.mobileVariance += s.mobileVariance || 0; a.mobileCounted += s.mobileVariance != null ? 1 : 0;
   a.expenses += s.expenses || 0; a.tillExpenses += s.tillExpenses || 0; a.creditHeld += s.creditHeld || 0; a.creditCollected += s.creditCollected || 0;
   a.shrinkageValue += s.shrinkageValue || 0; a.shrinkageUnits += s.shrinkageUnits || 0; a.shifts.push(s);
 };
@@ -29,6 +95,8 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
   const [cursor, setCursor] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
   const [selected, setSelected] = useState<string>(dayKey(Date.now()));
   const [deviceFilter, setDeviceFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchError, setSearchError] = useState('');
   const devices = useMemo(() => [...new Set(allShifts.map((s: any) => s.deviceName).filter(Boolean))] as string[], [allShifts]);
   const shifts = useMemo(() => (deviceFilter === 'all' ? allShifts : allShifts.filter((s: any) => s.deviceName === deviceFilter)), [allShifts, deviceFilter]);
 
@@ -54,6 +122,16 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
     else setCursor(new Date(year + delta * 12, 0, 1));
   };
   const switchMode = (m: Mode, sel: string) => { setMode(m); setSelected(sel); };
+
+  const runSearch = () => {
+    const parsed = parseSearch(searchQuery, today.getFullYear());
+    if (!parsed) { setSearchError('Not understood. Try "March 2026", "2026", or "15 March 2026".'); return; }
+    setSearchError('');
+    setCursor(new Date(parsed.year, parsed.month, 1));
+    setMode(parsed.mode);
+    setSelected(parsed.key);
+  };
+  const clearSearch = () => { setSearchQuery(''); setSearchError(''); };
 
   const title = mode === 'day' ? `${MONTHS[cursor.getMonth()]} ${year}` : mode === 'month' ? String(year) : `${year - 5} – ${year + 6}`;
 
@@ -104,6 +182,21 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
           <p className="text-xs text-slate-400">Tap a date, month or year to see the End of Day results. A shift counts for the day it was opened.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+        <div className="relative">
+          <Search className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={searchQuery}
+            onChange={e => { setSearchQuery(e.target.value); if (searchError) setSearchError(''); }}
+            onKeyDown={e => { if (e.key === 'Enter') runSearch(); }}
+            placeholder="Search a month or year…"
+            className="bg-slate-900 border border-slate-800 rounded-2xl pl-9 pr-8 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 w-44"
+          />
+          {searchQuery && (
+            <button onClick={clearSearch} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
         {devices.length > 1 && (
           <select value={deviceFilter} onChange={e => setDeviceFilter(e.target.value)}
             className="bg-slate-900 border border-slate-800 rounded-2xl px-3 text-xs font-bold text-slate-200">
@@ -119,6 +212,7 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
         </div>
         </div>
       </div>
+      {searchError && <p className="text-xs text-rose-400">{searchError}</p>}
 
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -172,6 +266,7 @@ export default function CalendarView({ shifts: allShifts, money, fmtDateTime, cu
                 {kpi('Net after expenses', money(result.total - result.creditHeld + result.creditCollected - result.expenses), result.total - result.creditHeld + result.creditCollected - result.expenses < 0 ? 'text-rose-400' : 'text-amber-400')}
                 {kpi('Cash to hand over', money(result.cash - result.tillExpenses))}
                 {result.cashCounted > 0 ? kpi('Cash over / short', result.cashVariance === 0 ? 'Balanced' : (result.cashVariance < 0 ? '-' : '+') + money(Math.abs(result.cashVariance)).trim(), result.cashVariance < 0 ? 'text-rose-400' : result.cashVariance > 0 ? 'text-amber-400' : 'text-emerald-400') : null}
+                {result.mobileCounted > 0 ? kpi('Mobile money over / short', result.mobileVariance === 0 ? 'Balanced' : (result.mobileVariance < 0 ? '-' : '+') + money(Math.abs(result.mobileVariance)).trim(), result.mobileVariance < 0 ? 'text-rose-400' : result.mobileVariance > 0 ? 'text-amber-400' : 'text-emerald-400') : null}
               </div>
             )}
             <div style={grid}>

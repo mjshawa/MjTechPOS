@@ -172,6 +172,21 @@ export default function MoneySimple({ r, money, heading }: Props) {
         </div>
         <Line label="Cash to give the owner" hint={`Keep ${money(r.cash.float)} in the drawer for the next shift`} value={money(Math.max(0, handOver))} tone="text-amber-400" bold />
       </Step>
+
+      {r.mobile && (
+        <Step n={5} title="Mobile money: is it correct?">
+          <Line label="Mobile money from sales" hint="After mobile money refunds" value={money(r.mobile.sales)} tone="text-emerald-400" sign="+" />
+          {r.mobile.collected > 0 && <Line label="Credit paid back by mobile money" value={money(r.mobile.collected)} tone="text-emerald-400" sign="+" />}
+          {r.mobile.out > 0 && <Line label="Paid out of mobile money" hint="Expenses paid from the wallet" value={money(r.mobile.out)} tone="text-rose-400" sign="-" />}
+          <Line label="Mobile money that SHOULD be there" value={money(r.mobile.expected)} bold />
+          <Line label="Mobile money you COUNTED" value={r.mobile.counted == null ? 'not counted' : money(r.mobile.counted)} bold />
+          {r.mobile.counted != null && (
+            <p className={`text-sm font-extrabold pt-1 ${r.mobile.variance === 0 ? 'text-emerald-400' : r.mobile.variance < 0 ? 'text-rose-400' : 'text-amber-400'}`}>
+              {r.mobile.variance === 0 ? 'Mobile money is correct' : r.mobile.variance < 0 ? `Mobile money is SHORT by ${money(Math.abs(r.mobile.variance))}` : `Mobile money is MORE by ${money(r.mobile.variance)}`}
+            </p>
+          )}
+        </Step>
+      )}
     </div>
   );
 }

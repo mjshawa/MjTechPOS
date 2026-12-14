@@ -32,6 +32,8 @@ export type Figures = {
   // how this staff member's sales were paid, credit given (nothing received yet) and debts collected in this drawer
   mobileSales?: number; cardSales?: number; creditCount?: number; creditTotal?: number;
   collectedCash?: number; collectedMobile?: number; collectedCard?: number;
+  // mobile money paid out by this staff member (expenses paid from the wallet) and the running costs they recorded (any way of paying)
+  mobileOut?: number; expenseCount?: number; expenseTotal?: number;
 };
 
 /** Everything that should be reflected in one staff member's drawer between `from` and `to` on one device. */
@@ -62,12 +64,18 @@ export function drawerFigures(o: {
   // Money received from credit customers by this staff member: cash goes into THIS drawer.
   const got = (o.payments || []).filter(p => p.kind === 'creditpay' && inWindow(p.ts) && onDevice(p.deviceId, o.deviceId) && isMine(p.byId, p.by, o.staffId, o.staffName));
   const gotBy = (m: string) => r2(got.filter(p => p.method === m).reduce((a, p) => a + (p.amount || 0), 0));
+  const mineExp = o.liveExpenses.filter(e => e.kind !== 'stockbuy' && inWindow(e.ts) && isMine(e.byId, e.by, o.staffId, o.staffName) && (!e.shiftKey || String(e.shiftKey).startsWith(`${o.deviceId}:`)));
+  const mobileOut = mineExp.filter(e => e.paidFrom === 'mobile').reduce((a, e) => a + (e.amount || 0), 0);
   return {
+    mobileOut: r2(mobileOut), expenseCount: mineExp.length, expenseTotal: r2(mineExp.reduce((a, e) => a + (e.amount || 0), 0)),
     salesCount: mine.length, salesTotal: r2(mine.reduce((a, s) => a + (s.total || 0), 0)), cashSales: r2(cashSales), cashRefunds: r2(cashRefunds), tillExpenses: r2(tillExpenses), stockBought: r2(stockBought),
     mobileSales: sumBy('mobile'), cardSales: sumBy('card'), creditCount: credit.length, creditTotal: r2(credit.reduce((a, s) => a + (s.total || 0), 0)),
     collectedCash: gotBy('cash'), collectedMobile: gotBy('mobile'), collectedCard: gotBy('card'),
   };
 }
+
+/** Mobile money this staff member should have received: their mobile sales + credit paid back by mobile money - mobile money they paid out. */
+export const expectedMobile = (f: Figures) => r2((f.mobileSales || 0) + (f.collectedMobile || 0) - (f.mobileOut || 0));
 
 export const expectedCash = (float: number, f: Figures) => r2(float + f.cashSales + (f.collectedCash || 0) - f.cashRefunds - f.tillExpenses - (f.stockBought || 0));
 
@@ -78,6 +86,7 @@ export type DayRow = {
   verdict: Verdict; noCount: boolean; open: boolean; closedBy?: string;
   // payment split of this shift (hasSplit = false for drawers closed before credit existed)
   hasSplit: boolean; cashSales: number; mobileSales: number; cardSales: number; creditCount: number; creditTotal: number; collected: number;
+  mobileExpected: number | null; mobileCounted: number | null; mobileVariance: number | null; // null for drawers closed before the mobile money count existed
 };
 export type StaffRecord = {
   key: string; id: string; name: string; rows: DayRow[];
@@ -110,6 +119,7 @@ export function buildStaffRecords(o: {
       variance: d.variance ?? null, verdict: verdictOf(d.variance), noCount: false, open: false, closedBy: d.closedBy,
       hasSplit: d.mobileSales !== undefined, cashSales: d.cashSales || 0, mobileSales: d.mobileSales || 0, cardSales: d.cardSales || 0,
       creditCount: d.creditCount || 0, creditTotal: d.creditTotal || 0, collected: r2((d.collectedCash || 0) + (d.collectedMobile || 0) + (d.collectedCard || 0)),
+      mobileExpected: d.mobileExpected ?? null, mobileCounted: d.mobileCounted ?? null, mobileVariance: d.mobileVariance ?? null,
     });
   });
   o.open.filter(d => d.openedAt >= o.from).forEach(d => {
@@ -117,6 +127,7 @@ export function buildStaffRecords(o: {
       id: `open-${d.staffId}`, day: dayKey(d.openedAt), ts: d.openedAt, openedAt: d.openedAt, closedAt: null,
       salesCount: 0, salesTotal: 0, float: d.float, stockBought: 0, tillExpenses: 0, expected: null, counted: null, variance: null, verdict: 'none', noCount: false, open: true,
       hasSplit: false, cashSales: 0, mobileSales: 0, cardSales: 0, creditCount: 0, creditTotal: 0, collected: 0,
+      mobileExpected: null, mobileCounted: null, mobileVariance: null,
     });
   });
 
@@ -138,6 +149,7 @@ export function buildStaffRecords(o: {
       id: `loose-${k}`, day: g.day, ts: g.ts, openedAt: g.ts, closedAt: g.ts, salesCount: g.count, salesTotal: r2(g.total),
       float: 0, stockBought: 0, tillExpenses: 0, expected: null, counted: null, variance: null, verdict: 'none', noCount: true, open: false,
       hasSplit: true, cashSales: r2(g.cash), mobileSales: r2(g.mobile), cardSales: r2(g.card), creditCount: g.cc, creditTotal: r2(g.ct), collected: 0,
+      mobileExpected: null, mobileCounted: null, mobileVariance: null,
     });
   });
 

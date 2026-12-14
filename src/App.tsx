@@ -75,7 +75,7 @@ import MoneySimple, { ShiftMoneyCard } from './MoneySimple';
 import ReprintView from './ReprintView';
 import ExpensesView, { PAID_FROM } from './ExpensesView';
 import DrawersView, { VerdictBadge } from './DrawersView';
-import { drawerFigures, expectedCash, r2 as round2, verdictOf, type OpenDrawer } from './drawers';
+import { drawerFigures, expectedCash, expectedMobile, r2 as round2, verdictOf, type OpenDrawer } from './drawers';
 import { BRAND, EMPTY_BUSINESS, businessLine, withDefaults } from './brand';
 import BusinessModal from './BusinessModal';
 import SalesView, { refundFactor } from './SalesView';
@@ -263,7 +263,11 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
   // Cash drawer: opening float is entered at shift start, counted cash at the end. Both are saved on the device.
   const [cashFloat, setCashFloat] = usePersistentState(`${workspace}:cashFloat`, '');
   const [cashCounted, setCashCounted] = usePersistentState(`${workspace}:cashCounted`, '');
-  const [profitPeriod, setProfitPeriod] = useState('7d');
+  // Mobile money check: what the owner sees in the mobile money wallet at the end of the shift (saved on the device like the cash count)
+  const [mobileCounted, setMobileCounted] = usePersistentState(`${workspace}:mobileCounted`, '');
+  // Defaults to the current calendar month, so the owner's main view starts fresh at the 1st of each month.
+  // Older months are never deleted — switch to "All" here, or open Calendar, to see them.
+  const [profitPeriod, setProfitPeriod] = useState('month');
 
   // New Item State for Inventory
   const [newItem, setNewItem] = useState({ ...EMPTY_ITEM });
@@ -316,8 +320,10 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
   }, [creditPayments]);
   const creditLedger = useMemo(() => buildLedger(salesHistory, refunds, liveCreditPayments), [salesHistory, refunds, liveCreditPayments]);
   const [creditCustId, setCreditCustId] = useState('');
-  const [creditDue, setCreditDue] = useState('');
   const [creditNote, setCreditNote] = useState('');
+  // At the checkout credit can go to a customer the owner saved ('saved') or to a name typed on the spot ('name')
+  const [creditMode, setCreditMode] = useState<'saved' | 'name'>('saved');
+  const [creditNameText, setCreditNameText] = useState('');
   // Money received from credit customers in THIS shift (cash joins the drawer, mobile/card are kept apart)
   const shiftCollected = useMemo(() => {
     const t: any = { cash: 0, mobile: 0, card: 0, total: 0, count: 0 };
@@ -425,12 +431,27 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
   const cashExpected = cashFloatNum + shiftCashSales + shiftCollected.cash - shiftExpenseTotals.till;
   const cashCountedNum = cashCounted === '' || isNaN(parseFloat(cashCounted)) ? null : parseFloat(cashCounted);
   const cashVariance = cashCountedNum === null ? null : cashCountedNum - cashExpected;
+  // Mobile money that SHOULD be in the wallet = mobile sales (after mobile refunds) + credit paid back by mobile money - paid out of mobile money
+  const shiftMobileSales = useMemo(() => shiftSales.filter((x: any) => (x.method || x.paymentMethod) === 'mobile').reduce((a: number, x: any) => a + x.total, 0) - (shiftRefundTotals.mobile || 0), [shiftSales, shiftRefundTotals]);
+  const shiftMobileOut = useMemo(
+    () => [...liveExpenses, ...liveStockBuys].filter((e: any) => e.shiftKey === shiftKey && e.paidFrom === 'mobile').reduce((a: number, e: any) => a + (e.amount || 0), 0),
+    [liveExpenses, liveStockBuys, shiftKey]
+  );
+  const mobileExpected = r2n(shiftMobileSales + shiftCollected.mobile - shiftMobileOut);
+  const mobileCountedNum = mobileCounted === '' || isNaN(parseFloat(mobileCounted)) ? null : parseFloat(mobileCounted);
+  const mobileVariance = mobileCountedNum === null ? null : r2n(mobileCountedNum - mobileExpected);
+  // Credit given in this shift (all staff, after refunds on credit sales) and what customers paid back during it
+  const shiftCreditSales = useMemo(() => {
+    const list = shiftSales.filter((x: any) => (x.method || x.paymentMethod) === 'credit');
+    return { count: list.length, total: r2n(list.reduce((a: number, x: any) => a + x.total, 0) - (shiftRefundTotals.credit || 0)) };
+  }, [shiftSales, shiftRefundTotals]);
   const expensesFor = (sh: any) => expensesByShift.get(`${sh.deviceId || deviceId}:${sh.openedAt}`) || { total: 0, till: 0, mobile: 0, owner: 0 };
 
   const profit = useMemo(() => {
     const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+    const startOfMonth = new Date(startToday.getFullYear(), startToday.getMonth(), 1).getTime();
     const from = profitPeriod === 'today' ? startToday.getTime() : profitPeriod === '7d' ? startToday.getTime() - 6 * DAY_MS
-      : profitPeriod === '30d' ? startToday.getTime() - 29 * DAY_MS : 0;
+      : profitPeriod === '30d' ? startToday.getTime() - 29 * DAY_MS : profitPeriod === 'month' ? startOfMonth : 0;
     const pad = (n: number) => String(n).padStart(2, '0');
     const dk = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
     const costOf = new Map<string, number>(products.map((p: any) => [p.id, p.cost || 0]));
@@ -503,17 +524,26 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
   const needsDrawer = !isOwner && !myOpenDrawer;
   const figuresFor = (d: OpenDrawer, to = Date.now()) =>
     drawerFigures({ staffId: d.staffId, staffName: d.staffName, from: d.openedAt, to, deviceId: d.deviceId, sales: salesHistory, refunds, liveExpenses: [...liveExpenses, ...liveStockBuys], payments: liveCreditPayments });
-  const handleOpenDrawer = (float: number) => {
+  // Staff never type the starting cash. It is carried over from the last drawer handed in on this device (the float stays in the
+  // drawer for the next person). If the owner typed "Cash at start of shift" on End of Day, that wins. The very first drawer starts at 0.
+  const drawerStartCash = useMemo(() => {
+    if (cashFloatNum > 0) return cashFloatNum;
+    const last = drawers.filter((d: any) => !d.deviceId || d.deviceId === deviceId).sort((a: any, b: any) => (b.closedAt || 0) - (a.closedAt || 0))[0];
+    return round2(last?.float || 0);
+  }, [drawers, deviceId, cashFloatNum]);
+  const handleOpenDrawer = () => {
     if (isOwner) return;
-    setOpenDrawers((prev: any) => ({ ...prev, [user.id]: { staffId: user.id, staffName: user.name, openedAt: Date.now(), float: round2(float), deviceId } }));
+    setOpenDrawers((prev: any) => ({ ...prev, [user.id]: { staffId: user.id, staffName: user.name, openedAt: Date.now(), float: drawerStartCash, deviceId } }));
   };
-  const handleCloseDrawer = (counted: number, d: OpenDrawer) => {
+  // mobileCounted: what the staff member counted in mobile money. null = not counted (e.g. the owner closed it for them).
+  const handleCloseDrawer = (counted: number, d: OpenDrawer, mobileCountedIn: number | null = null) => {
     const closedAt = Date.now();
     const f = figuresFor(d, closedAt);
     const expected = expectedCash(d.float, f);
     const rec = {
       id: newId(), ts: closedAt, staffId: d.staffId, staffName: d.staffName, openedAt: d.openedAt, closedAt, deviceId: d.deviceId,
       float: d.float, ...f, expected, counted: round2(counted), variance: round2(counted - expected),
+      mobileExpected: expectedMobile(f), mobileCounted: mobileCountedIn === null ? null : round2(mobileCountedIn), mobileVariance: mobileCountedIn === null ? null : round2(mobileCountedIn - expectedMobile(f)),
       closedBy: d.staffId === user.id ? 'self' : user.name, // the owner can close a drawer for someone who left without counting
     };
     setDrawers((prev: any[]) => [rec, ...prev]);
@@ -528,9 +558,9 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
   };
   const handleSaveCreditPolicy = (pol: any) => { if (isOwner) setCreditPolicy(pol); };
   const handleReceiveCredit = ({ customer, amount, method, note }: { customer: CreditCustomer; amount: number; method: string; note: string }): string => {
+    if (!isOwner) return 'Only the owner records credit payments. Hand the money to the owner.';
     const bal = balanceOf(creditLedger, customer.id);
     if (!(amount > 0) || amount > bal + 0.005) return `${customer.name} owes ${money(bal)}.`;
-    if (!isOwner && method === 'cash' && !myOpenDrawer) return 'Open your drawer first (My Drawer). Cash you receive is counted in your drawer.';
     const entry = {
       id: newId(), kind: 'creditpay', ts: Date.now(), shiftKey, customerId: customer.id, customerName: customer.name,
       amount: round2(amount), method, note, by: user.name, byId: user.id, deviceId, deviceName,
@@ -963,14 +993,28 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     // Credit: the customer must be on the approved list and inside their limit. Staff are stopped; the owner may override.
     let creditInfo: any = null;
     if (paymentMethod === 'credit') {
-      const cust: any = creditCustomers.find((c: any) => c.id === creditCustId);
-      const chk = checkGive(cust, balanceOf(creditLedger, creditCustId), grandTotal);
+      let cust: any = null;
+      let newCust: any = null;
+      if (creditMode === 'name') {
+        // A name typed at the till. If the name already exists on the list that customer is used (so a blocked customer or a limit
+        // cannot be dodged by typing the name); otherwise a new account is opened under that name with the default limit.
+        const nm = creditNameText.trim().replace(/\s+/g, ' ');
+        if (!nm) { alert('Type the name of the person taking credit.'); return; }
+        cust = creditCustomers.find((c: any) => c.name.trim().toLowerCase() === nm.toLowerCase()) || null;
+        if (!cust) {
+          cust = newCust = { kind: 'cust', id: newId(), name: nm, phone: '', limit: (creditPolicy as any).defaultLimit ?? null, blocked: false, createdAt: Date.now(), createdBy: user.name, addedByStaff: !isOwner, typedAtTill: true };
+        }
+      } else {
+        cust = creditCustomers.find((c: any) => c.id === creditCustId) || null;
+      }
       if (!cust) { alert('Choose the customer who is taking credit.'); return; }
+      const chk = checkGive(cust, balanceOf(creditLedger, cust.id), grandTotal);
       if (!chk.ok) {
         if (!isOwner) { alert(chk.reason); return; }
         if (!window.confirm(`${chk.reason}\n\nSell on credit anyway (as the owner)?`)) return;
       }
-      creditInfo = { customerId: cust.id, customerName: cust.name, phone: cust.phone || '', dueDate: creditDue || null, note: creditNote.trim(), limitAtSale: cust.limit ?? null };
+      if (newCust) setCreditCustomers((prev: any[]) => [...prev, newCust]);
+      creditInfo = { customerId: cust.id, customerName: cust.name, phone: cust.phone || '', dueDate: null, note: creditNote.trim(), limitAtSale: cust.limit ?? null };
     }
 
     // Take the order out of stock (bottles a saved tab already took out are not taken again)
@@ -1021,7 +1065,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     setDiscount(0);
     setCustomerName('');
     setAmountReceived('');
-    if (creditInfo) { setCreditCustId(''); setCreditDue(''); setCreditNote(''); setPaymentMethod('cash'); } // never leave Credit selected for the next sale by accident
+    if (creditInfo) { setCreditCustId(''); setCreditNameText(''); setCreditMode('saved'); setCreditNote(''); setPaymentMethod('cash'); } // never leave Credit selected for the next sale by accident
     setIsCheckoutOpen(false);
   };
 
@@ -1209,10 +1253,13 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const tillOut = exps.filter((x: any) => x.paidFrom === 'till').reduce((a: number, x: any) => a + (x.amount || 0), 0)
       + buys.reduce((a: number, x: any) => a + (x.amount || 0), 0);
     const cashSales = (byMethod.cash || 0);
+    const mobileOut = [...exps, ...buys].filter((x: any) => x.paidFrom === 'mobile').reduce((a: number, x: any) => a + (x.amount || 0), 0);
     const closed = sh.closedAt != null;
     const float = closed ? (sh.cashFloat || 0) : cashFloatNum;
     const expected = closed ? (sh.cashExpected ?? float + cashSales + collected.cash - tillOut) : cashExpected;
     const counted = closed ? (sh.cashCounted ?? null) : cashCountedNum;
+    const mobExpected = closed ? (sh.mobileExpected ?? r2n((byMethod.mobile || 0) + collected.mobile - mobileOut)) : mobileExpected;
+    const mobCounted = closed ? (sh.mobileCounted ?? null) : mobileCountedNum;
     const writeOffs = stockLog.filter((l: any) => l.type === 'adjust_out' && l.loss && l.ts >= from && l.ts <= to); // spilled, expired, staff use... recorded by the owner
     const shrinkValue = r2n((closed ? (sh.shrinkageValue || 0) : eodMetrics.totalShrinkageValue) + writeOffs.reduce((a: number, l: any) => a + (l.qty || 0) * (l.cost || 0), 0));
     const shrinkUnits = (closed ? (sh.shrinkageUnits || 0) : eodMetrics.totalShrinkageUnits) + writeOffs.reduce((a: number, l: any) => a + (l.qty || 0), 0);
@@ -1222,7 +1269,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     const moneyIn = netSales - hold.held + hold.collected;
     const grossProfit = moneyIn - cogs;
     const drawerRows = drawers.filter((d: any) => d.openedAt >= from && d.openedAt <= to && (!d.deviceId || d.deviceId === dev))
-      .map((d: any) => ({ staffName: d.staffName, float: d.float || 0, salesCount: d.salesCount || 0, cashSales: d.cashSales || 0, mobileSales: d.mobileSales, creditCount: d.creditCount, creditTotal: d.creditTotal, collectedCash: d.collectedCash || 0, expected: d.expected || 0, counted: d.counted || 0, variance: d.variance || 0 }));
+      .map((d: any) => ({ staffName: d.staffName, float: d.float || 0, salesCount: d.salesCount || 0, cashSales: d.cashSales || 0, mobileSales: d.mobileSales, creditCount: d.creditCount, creditTotal: d.creditTotal, collectedCash: d.collectedCash || 0, expected: d.expected || 0, counted: d.counted || 0, variance: d.variance || 0, mobileExpected: d.mobileExpected ?? null, mobileCounted: d.mobileCounted ?? null, mobileVariance: d.mobileVariance ?? null }));
     return {
       openedAt: from, closedAt: closed ? sh.closedAt : null, closedBy: sh.closedBy || null, deviceName: sh.deviceName || null,
       salesCount: sales.length, grossSold: r2n(grossSold), refundTotal: r2n(refundTotal), refundCount: refs.length, netSales: r2n(netSales),
@@ -1232,6 +1279,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
       cogs: r2n(cogs), grossProfit: r2n(grossProfit), expenseTotal: r2n(expenseTotal), shrinkValue, shrinkUnits,
       netProfit: r2n(grossProfit - expenseTotal - shrinkValue),
       cash: { float, sales: r2n(cashSales), collected: r2n(collected.cash), tillOut: r2n(tillOut), expected, counted, variance: counted == null ? null : r2n(counted - expected) },
+      mobile: { sales: r2n(byMethod.mobile || 0), collected: r2n(collected.mobile), out: r2n(mobileOut), expected: mobExpected, counted: mobCounted, variance: mobCounted == null ? null : r2n(mobCounted - mobExpected) },
       expenses: exps.map((x: any) => ({ ...x, paidFromLabel: PAID_FROM.find((f: any) => f.id === x.paidFrom)?.label || x.paidFrom || '' })),
       stockBuys: buys,
       items: [...itemMap.values()].sort((a, b) => b.revenue - a.revenue),
@@ -1280,6 +1328,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
       shrinkageUnits: eodMetrics.totalShrinkageUnits,
       shrinkageValue: eodMetrics.totalShrinkageValue,
       cashFloat: cashFloatNum, cashExpected, cashCounted: cashCountedNum, cashVariance, // null when no count was entered
+      mobileExpected, mobileCounted: mobileCountedNum, mobileVariance, mobileOut: r2n(shiftMobileOut), // mobile money wallet check (null when not counted)
       // saved so the shift can be checked later exactly as it was at close
       stock: scopedProducts.map((p: any) => ({ name: p.name, sku: p.sku, start: p.startingStock, sold: p.unitsSold, expected: p.stock, actual: physicalCounts[p.id] !== undefined ? physicalCounts[p.id] : p.stock })),
       tabsOpen: { count: openTabs.length, total: r2n(openTabs.reduce((a: number, t: any) => a + (t.balance || 0), 0)) },
@@ -1306,6 +1355,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
     setShiftStart(Date.now());
     setCashFloat('');
     setCashCounted('');
+    setMobileCounted('');
     setIsEodLocked(false);
   };
 
@@ -1326,6 +1376,8 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
       credit: { held: hold.held, collected: hold.collected },
       net: totalSalesVolume - hold.held + hold.collected - shiftExpenseTotals.total,
       cash: { float: cashFloatNum, sales: shiftCashSales, tillExpenses: shiftExpenseTotals.till, expected: cashExpected, counted: cashCountedNum, variance: cashVariance },
+      mobile: { sales: shiftMobileSales, collected: shiftCollected.mobile, out: shiftMobileOut, expected: mobileExpected, counted: mobileCountedNum, variance: mobileVariance },
+      creditGiven: shiftCreditSales.total,
       stock: scopedProducts.map((p: any) => ({ name: p.name, sku: p.sku, start: p.startingStock, sold: p.unitsSold, expected: p.stock, actual: physicalCounts[p.id] !== undefined ? physicalCounts[p.id] : p.stock })),
       shrinkage: { value: eodMetrics.totalShrinkageValue, units: eodMetrics.totalShrinkageUnits },
     }));
@@ -1503,7 +1555,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
               
               {needsDrawer && (
                 <button onClick={() => setActiveTab('drawer')} className="mb-4 w-full text-left px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-sm font-bold flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0" /> Open your drawer before you take payment. Tap here.
+                  <AlertCircle className="h-4 w-4 shrink-0" /> Start your shift before you take payment. Tap here.
                 </button>
               )}
 
@@ -1824,7 +1876,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                   <button
                     disabled={cart.length === 0 || isEodLocked}
                     onClick={() => (needsDrawer ? setActiveTab('drawer') : setIsCheckoutOpen(true))}
-                    title={needsDrawer ? 'Open your drawer first' : undefined}
+                    title={needsDrawer ? 'Start your shift first' : undefined}
                     className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-extrabold text-sm rounded-xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-1.5"
                   >
                     <CreditCard className="h-4 w-4" /> Pay Now
@@ -2234,6 +2286,11 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                     <span className="text-[11px] text-slate-500">Before stock cost and lost stock</span>
                   </div>
                   <div className="bg-slate-950/60 border border-slate-800 p-4 rounded-2xl">
+                    <span className="text-xs text-slate-500 uppercase font-bold">Credits</span>
+                    <p className="text-xl font-extrabold text-sky-300 font-mono mt-1 whitespace-nowrap">{money(shiftCreditSales.total)}</p>
+                    <span className="text-[11px] text-slate-500">{shiftCreditSales.count} sale{shiftCreditSales.count === 1 ? '' : 's'} on credit · {money(shiftCollected.total)} paid back this shift</span>
+                  </div>
+                  <div className="bg-slate-950/60 border border-slate-800 p-4 rounded-2xl">
                     <span className="text-xs text-slate-500 uppercase font-bold">Cash to hand over</span>
                     <p className="text-xl font-extrabold text-slate-100 font-mono mt-1 whitespace-nowrap">{money(shiftCashSales - shiftExpenseTotals.till)}</p>
                     <span className="text-[11px] text-slate-500">{money(shiftCashSales)} cash sales − {money(shiftExpenseTotals.till)} paid from till</span>
@@ -2252,10 +2309,20 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                       <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Count it, then type it" disabled={isEodLocked} value={cashCounted} onChange={e => setCashCounted(e.target.value)}
                         className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 mt-1 focus:outline-none focus:border-amber-500 disabled:opacity-50" />
                     </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-400">Mobile money counted ({CURRENCY})</label>
+                      <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Check the wallet, then type it" disabled={isEodLocked} value={mobileCounted} onChange={e => setMobileCounted(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 mt-1 focus:outline-none focus:border-amber-500 disabled:opacity-50" />
+                    </div>
                     <div className="bg-slate-950/60 border border-slate-800 p-3 rounded-xl">
                       <span className="text-xs text-slate-500 uppercase font-bold">Should be in drawer</span>
                       <p className="text-lg font-extrabold text-slate-100 font-mono whitespace-nowrap">{money(cashExpected)}</p>
                       <span className="text-[11px] text-slate-500">start cash + cash sales − cash paid out</span>
+                    </div>
+                    <div className="bg-slate-950/60 border border-slate-800 p-3 rounded-xl">
+                      <span className="text-xs text-slate-500 uppercase font-bold">Should be in mobile money</span>
+                      <p className="text-lg font-extrabold text-slate-100 font-mono whitespace-nowrap">{money(mobileExpected)}</p>
+                      <span className="text-[11px] text-slate-500">{money(shiftMobileSales)} mobile sales + {money(shiftCollected.mobile)} credit paid back − {money(shiftMobileOut)} paid out</span>
                     </div>
                     <div className="bg-slate-950/60 border border-slate-800 p-3 rounded-xl">
                       <span className="text-xs text-slate-500 uppercase font-bold">Extra / missing cash</span>
@@ -2264,6 +2331,16 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                       ) : (
                         <p className={`text-lg font-extrabold font-mono whitespace-nowrap ${cashVariance === 0 ? 'text-emerald-400' : cashVariance < 0 ? 'text-rose-400' : 'text-amber-400'}`}>
                           {cashVariance === 0 ? 'Balanced' : cashVariance < 0 ? `Short ${money(Math.abs(cashVariance))}` : `Over ${money(cashVariance)}`}
+                        </p>
+                      )}
+                    </div>
+                    <div className="bg-slate-950/60 border border-slate-800 p-3 rounded-xl">
+                      <span className="text-xs text-slate-500 uppercase font-bold">Extra / missing mobile money</span>
+                      {mobileVariance === null ? (
+                        <p className="text-lg font-extrabold text-slate-500 font-mono">Not counted</p>
+                      ) : (
+                        <p className={`text-lg font-extrabold font-mono whitespace-nowrap ${mobileVariance === 0 ? 'text-emerald-400' : mobileVariance < 0 ? 'text-rose-400' : 'text-amber-400'}`}>
+                          {mobileVariance === 0 ? 'Balanced' : mobileVariance < 0 ? `Short ${money(Math.abs(mobileVariance))}` : `Over ${money(mobileVariance)}`}
                         </p>
                       )}
                     </div>
@@ -2276,9 +2353,13 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                       <div key={d.id} className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 text-xs flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="font-bold text-slate-200 text-sm">{d.staffName}</p>
-                          <p className="text-slate-500">Should have {money(d.expected)} · counted {money(d.counted)}</p>
+                          <p className="text-slate-500">Cash: should have {money(d.expected)} · counted {money(d.counted)}</p>
+                          {d.mobileCounted != null && <p className="text-slate-500">Mobile money: should have {money(d.mobileExpected || 0)} · counted {money(d.mobileCounted)}</p>}
                         </div>
-                        <VerdictBadge verdict={verdictOf(d.variance)} variance={d.variance} money={money} />
+                        <div className="flex flex-col items-end gap-1">
+                          <VerdictBadge verdict={verdictOf(d.variance)} variance={d.variance} money={money} />
+                          {d.mobileCounted != null && <VerdictBadge verdict={verdictOf(d.mobileVariance)} variance={d.mobileVariance} money={money} />}
+                        </div>
                       </div>
                     ))}
                     {Object.values(openDrawers).map((d: any) => (
@@ -2419,7 +2500,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
             isOwner={isOwner} user={user} staffList={drawerStaff} openDrawers={openDrawers} drawers={drawers} sales={salesHistory} refunds={refunds} creditPayments={liveCreditPayments} creditOwed={[...creditLedger.values()].reduce((a: number, l: any) => a + l.balance, 0)}
             myOpen={myOpenDrawer} figuresFor={figuresFor} canOpen
             stockBuys={liveStockBuys} stockLog={stockLog} onStockBuy={handleStockBuy} onVoid={handleVoidExpense}
-            onOpen={handleOpenDrawer} onClose={handleCloseDrawer}
+            startCash={drawerStartCash} onOpen={handleOpenDrawer} onClose={handleCloseDrawer}
             money={money} fmtDateTime={fmtDateTime} currency={CURRENCY}
           />
         )}
@@ -2428,7 +2509,8 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
         {activeTab === 'credits' && (
           <CreditsView
             isOwner={isOwner} user={user} customers={creditCustomers} policy={creditPolicy as any} ledger={creditLedger} payments={liveCreditPayments}
-            given={shiftCreditGiven} collected={myShiftCollected} canTakeCash={isOwner || !!myOpenDrawer}
+            given={shiftCreditGiven} collected={shiftCollected} canTakeCash={isOwner}
+            people={drawerStaff} closedShifts={closedShifts} currentShiftStart={shiftStart}
             onSaveCustomer={handleSaveCreditCustomer} onSavePolicy={handleSaveCreditPolicy} onReceive={handleReceiveCredit} onVoid={handleVoidCreditPayment}
             creditSales={isOwner ? salesHistory.filter(isCreditSale) : undefined}
             shiftDrawers={isOwner ? [...drawers, ...Object.values(openDrawers || {}).map((d: any) => ({ ...d, id: `open:${d.staffId}`, closedAt: null }))] : undefined}
@@ -2495,7 +2577,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                     <p className="text-xs text-slate-500">Profit = Money in − cost of the items sold − expenses − lost stock. Credit sales only count as money in once the customer pays. Stock you add with Receive Stock is counted when it is sold, so do not enter it as an expense.</p>
                   </div>
                   <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
-                    {[['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All']].map(([id, label]) => (
+                    {[['today', 'Today'], ['7d', '7 days'], ['month', 'This month'], ['30d', '30 days'], ['all', 'All']].map(([id, label]) => (
                       <button key={id} onClick={() => setProfitPeriod(id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold ${profitPeriod === id ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}>{label}</button>
                     ))}
@@ -2583,7 +2665,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
                   <span className="text-xs text-slate-500 uppercase font-bold">Total Orders</span>
                   <p className="text-3xl font-extrabold text-slate-100 font-mono mt-2">{profit.orders.toLocaleString()}</p>
-                  <span className="text-xs text-slate-400 mt-2 block">{{ today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days', all: 'All time' }[profitPeriod as string]}</span>
+                  <span className="text-xs text-slate-400 mt-2 block">{{ today: 'Today', '7d': 'Last 7 days', month: 'This month', '30d': 'Last 30 days', all: 'All time' }[profitPeriod as string]}</span>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
                   <span className="text-xs text-slate-500 uppercase font-bold">Total Items Sold</span>
@@ -2607,7 +2689,7 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
                     <p className="text-xs text-slate-500">Sales, expenses and profit day by day. Profit below zero means the day lost money.</p>
                   </div>
                   <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
-                    {[['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All']].map(([id, label]) => (
+                    {[['today', 'Today'], ['7d', '7 days'], ['month', 'This month'], ['30d', '30 days'], ['all', 'All']].map(([id, label]) => (
                       <button key={id} onClick={() => setProfitPeriod(id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold ${profitPeriod === id ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}>{label}</button>
                     ))}
@@ -2985,38 +3067,57 @@ export default function App({ user, auth, workspace, theme, onToggleTheme }: any
             })()}
 
             {paymentMethod === 'credit' && (() => {
-              const list = creditCustomers.filter((c: any) => !c.blocked || c.id === creditCustId);
-              const cust: any = creditCustomers.find((c: any) => c.id === creditCustId);
+              // saved customers = the ones the owner keeps on the list (names typed at the till stay out of this list)
+              const list = creditCustomers.filter((c: any) => !c.typedAtTill && (!c.blocked || c.id === creditCustId));
+              const typed = creditNameText.trim().replace(/\s+/g, ' ').toLowerCase();
+              const cust: any = creditMode === 'saved'
+                ? creditCustomers.find((c: any) => c.id === creditCustId)
+                : (typed ? creditCustomers.find((c: any) => c.name.trim().toLowerCase() === typed) : undefined);
               const bal = cust ? balanceOf(creditLedger, cust.id) : 0;
-              const chk = checkGive(cust, bal, grandTotal);
+              const limitForNew = (creditPolicy as any).defaultLimit ?? null;
+              const chk = creditMode === 'name' && typed && !cust
+                ? checkGive({ kind: 'cust', id: '', name: creditNameText.trim(), phone: '', limit: limitForNew, blocked: false, createdAt: 0, createdBy: '' } as any, 0, grandTotal)
+                : checkGive(cust, bal, grandTotal);
+              const tab = (on: boolean) => `flex-1 py-2 rounded-lg text-xs font-bold border transition-colors ${on ? 'bg-amber-500 text-slate-950 border-amber-500' : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-amber-500/50'}`;
               return (
                 <div className="space-y-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
                   <label className="text-xs text-slate-400 font-bold">Who is taking credit?</label>
-                  <select value={creditCustId} onChange={e => setCreditCustId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-amber-500">
-                    <option value="">Choose a customer…</option>
-                    {list.map((c: any) => <option key={c.id} value={c.id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}{c.blocked ? ' (blocked)' : ''}</option>)}
-                  </select>
-                  {creditCustomers.length === 0 && <p className="text-[11px] text-amber-400">No credit customers yet. {isOwner || (creditPolicy as any).staffMayAdd ? 'Add one in the Credits tab first.' : 'Ask the owner to add the customer in the Credits tab.'}</p>}
-                  {cust && (
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setCreditMode('saved')} className={tab(creditMode === 'saved')}>Saved customer</button>
+                    <button type="button" onClick={() => setCreditMode('name')} className={tab(creditMode === 'name')}>Type a name</button>
+                  </div>
+                  {creditMode === 'saved' ? (
+                    <>
+                      <select value={creditCustId} onChange={e => setCreditCustId(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-amber-500">
+                        <option value="">Choose a customer…</option>
+                        {list.map((c: any) => <option key={c.id} value={c.id}>{c.name}{c.phone ? ` · ${c.phone}` : ''}{c.blocked ? ' (blocked)' : ''}</option>)}
+                      </select>
+                      {list.length === 0 && <p className="text-[11px] text-amber-400">No saved customers yet. Tap "Type a name" to give credit to someone.</p>}
+                    </>
+                  ) : (
+                    <>
+                      <input type="text" value={creditNameText} onChange={e => setCreditNameText(e.target.value)} placeholder="Type the name of the person taking credit" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-amber-500" />
+                      <p className="text-[11px] text-slate-500">{cust ? 'This name is already on the list, so their account and limit are used.' : typed ? `A new account is opened under this name${limitForNew === null ? '' : ` with a limit of ${money(limitForNew)}`}. The owner can see it in Credits.` : 'Use the full name so the owner can tell people apart.'}</p>
+                    </>
+                  )}
+                  {(cust || (creditMode === 'name' && typed)) && (
                     <div className={`text-xs rounded-lg px-3 py-2 border ${chk.ok ? 'bg-slate-900 border-slate-800 text-slate-300' : 'bg-rose-500/10 border-rose-500/30 text-rose-300'}`}>
-                      Owes <b className="font-mono">{money(bal)}</b> · limit <b className="font-mono">{cust.limit === null ? 'none' : money(cust.limit)}</b>
+                      Owes <b className="font-mono">{money(bal)}</b> · limit <b className="font-mono">{(cust ? cust.limit : limitForNew) === null ? 'none' : money((cust ? cust.limit : limitForNew) as number)}</b>
                       {chk.ok ? <> · after this sale <b className="font-mono">{money(bal + grandTotal)}</b></> : <><br /><b>{chk.reason}</b>{isOwner ? ' You can still sell as the owner.' : ''}</>}
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div><label className="text-[11px] text-slate-400 font-bold">Pay by (optional)</label>
-                      <input type="date" value={creditDue} onChange={e => setCreditDue(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500" /></div>
-                    <div><label className="text-[11px] text-slate-400 font-bold">Note (optional)</label>
-                      <input type="text" value={creditNote} onChange={e => setCreditNote(e.target.value)} placeholder="e.g. pays on Friday" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500" /></div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 font-bold">Note (optional)</label>
+                    <input type="text" value={creditNote} onChange={e => setCreditNote(e.target.value)} placeholder="e.g. for the wedding party" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500" />
                   </div>
-                  <p className="text-[11px] text-slate-500">No money is received now. This sale goes on the customer's account and does not add to your cash drawer.</p>
+                  <p className="text-[11px] text-slate-500">No money is received now. This sale goes on the customer's account and does not add to your cash drawer. The customer pays the owner later.</p>
                 </div>
               );
             })()}
 
             <button
               onClick={handleCompleteOrder}
-              disabled={(paymentMethod === 'cash' && amountReceived.trim() !== '' && (!isFinite(Number(amountReceived)) || Number(amountReceived) + 0.005 < grandTotal)) || (paymentMethod === 'credit' && !creditCustId)}
+              disabled={(paymentMethod === 'cash' && amountReceived.trim() !== '' && (!isFinite(Number(amountReceived)) || Number(amountReceived) + 0.005 < grandTotal)) || (paymentMethod === 'credit' && (creditMode === 'saved' ? !creditCustId : !creditNameText.trim()))}
               className="w-full py-4 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-extrabold text-base rounded-2xl shadow-lg shadow-emerald-500/20 transition-all flex items-center justify-center gap-2"
             >
               <CheckCircle className="h-5 w-5" /> Finish Sale

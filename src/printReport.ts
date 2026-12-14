@@ -31,6 +31,8 @@ export interface EodReportData {
   credit?: { held: number; collected: number };   // credit not paid yet (held back) and credit money received this shift (added back)
   net: number;
   cash: { float: number; sales: number; tillExpenses: number; expected: number; counted: number | null; variance: number | null };
+  mobile?: { sales: number; collected: number; out: number; expected: number; counted: number | null; variance: number | null }; // mobile money wallet check
+  creditGiven?: number;                           // credit given this shift (customers still owe it)
   stock: { name: string; sku: string; start: number; sold: number; expected: number; actual: number }[];
   shrinkage: { value: number; units: number };
 }
@@ -68,6 +70,12 @@ export function buildEodReportHtml(d: EodReportData) {
     ${row('Cash at start of shift', m(d.cash.float))}${row('+ Cash sales', m(d.cash.sales))}${row('− Cash paid out', m(d.cash.tillExpenses))}${row('Should be in drawer', m(d.cash.expected), true)}
     ${row('Cash counted', d.cash.counted === null ? '—' : m(d.cash.counted))}${row('Result (extra or missing)', varianceText, true)}
   </table>
+
+${d.mobile ? `<h2>Mobile money check</h2><table>
+    ${row('+ Mobile money sales', m(d.mobile.sales))}${row('+ Credit paid back by mobile money', m(d.mobile.collected))}${row('− Paid out of mobile money', m(d.mobile.out))}${row('Should be in mobile money', m(d.mobile.expected), true)}
+    ${row('Mobile money counted', d.mobile.counted === null ? '—' : m(d.mobile.counted))}${row('Result (extra or missing)', d.mobile.variance === null ? 'Not counted' : d.mobile.variance === 0 ? 'Correct' : d.mobile.variance < 0 ? `MISSING ${m(Math.abs(d.mobile.variance))}` : `EXTRA ${m(d.mobile.variance)}`, true)}
+  </table>` : ''}
+  ${d.creditGiven ? `<h2>Credits</h2><table>${row('Credit given this shift (not paid yet)', m(d.creditGiven), true)}</table>` : ''}
 
   <h2>Stock count</h2>
   <table><thead><tr><th>Product</th><th class="r">Start</th><th class="r">Sold</th><th class="r">Should be left</th><th class="r">You counted</th><th class="r">Difference</th></tr></thead><tbody>${
